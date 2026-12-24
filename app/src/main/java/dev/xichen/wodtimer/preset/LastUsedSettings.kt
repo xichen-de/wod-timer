@@ -10,14 +10,26 @@ class LastUsedSettings(context: Context) {
         context.applicationContext.getSharedPreferences("last_used_settings", Context.MODE_PRIVATE)
     }
 
-    fun load(mode: PresetMode): Preset {
-        val stored = preferences.getString(mode.name, null) ?: return defaultPreset(mode)
-        return runCatching { PresetBackup.read(stored.reader()).single { it.mode == mode } }
-            .getOrElse { defaultPreset(mode) }
+    fun load(mode: PresetMode): Preset = read(mode.name)?.takeIf { it.mode == mode } ?: defaultPreset(mode)
+
+    fun save(preset: Preset) = write(preset.mode.name, preset)
+
+    /** The workout that was started last, no matter whether it came from a preset. */
+    fun loadLastStarted(): Preset? = read(LAST_STARTED)
+
+    fun saveLastStarted(preset: Preset) = write(LAST_STARTED, preset)
+
+    private fun read(key: String): Preset? {
+        val stored = preferences.getString(key, null) ?: return null
+        return runCatching { PresetBackup.read(stored.reader()).single() }.getOrNull()
     }
 
-    fun save(preset: Preset) {
+    private fun write(key: String, preset: Preset) {
         val json = StringWriter().also { PresetBackup.write(listOf(preset), it) }.toString()
-        preferences.edit { putString(preset.mode.name, json) }
+        preferences.edit { putString(key, json) }
+    }
+
+    private companion object {
+        const val LAST_STARTED = "LAST_STARTED"
     }
 }

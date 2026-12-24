@@ -2,8 +2,10 @@ package dev.xichen.wodtimer.ui
 
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -11,12 +13,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,14 +27,14 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -43,10 +42,8 @@ import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,6 +57,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -67,7 +67,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -90,6 +89,7 @@ import dev.xichen.wodtimer.timer.formatElapsed
 import dev.xichen.wodtimer.timer.isLastBlock
 import dev.xichen.wodtimer.timer.nextBlock
 import dev.xichen.wodtimer.timer.resultRows
+import dev.xichen.wodtimer.timer.roundCount
 import dev.xichen.wodtimer.timer.roundDurationsMillis
 import dev.xichen.wodtimer.timer.summary
 import dev.xichen.wodtimer.timer.title
@@ -109,6 +109,7 @@ fun ActiveTimerScreen(viewModel: AppViewModel, onStart: () -> Unit) {
 
     // The whole screen carries the phase color, so the phase is readable from across the gym.
     val background by animateColorAsState(timer.phaseBackground(), tween(250), label = "phase background")
+    val level by animateColorAsState(timer.levelColor(), tween(250), label = "level color")
     val onColor = timer.status != TimerStatus.IDLE
     val content = if (onColor) Color.White else MaterialTheme.colorScheme.onBackground
     SystemBarIcons(light = onColor || isSystemInDarkTheme())
@@ -118,7 +119,7 @@ fun ActiveTimerScreen(viewModel: AppViewModel, onStart: () -> Unit) {
     val next = TimerAction("Next block", Icons.Default.SkipNext, onClick = viewModel::nextBlock)
     val endEarly = TimerAction("End early") { confirmStop = true }
     val finish = TimerAction("Finish", Icons.Default.Check, onClick = viewModel::stopTimer)
-    val reset = TimerAction("Reset", outlined = false) {
+    val reset = TimerAction("Reset") {
         if (timer.status == TimerStatus.PREPARING) viewModel.resetTimer() else confirmReset = true
     }
     val primary = when (timer.status) {
@@ -152,8 +153,8 @@ fun ActiveTimerScreen(viewModel: AppViewModel, onStart: () -> Unit) {
             secondary = secondary,
             compact = compact,
             content = content,
-            buttonColors = if (onColor) ButtonDefaults.buttonColors(Color.White, timer.phaseBackground())
-            else ButtonDefaults.buttonColors(),
+            buttonColors = if (onColor) ButtonDefaults.buttonColors(Color.White, background)
+            else ButtonDefaults.buttonColors(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer),
         )
     }
     val onCountRound: (() -> Unit)? = {
@@ -162,26 +163,15 @@ fun ActiveTimerScreen(viewModel: AppViewModel, onStart: () -> Unit) {
     }.takeIf { timer.status == TimerStatus.RUNNING && timer.activeMode.countsRoundsManually() }
 
     Surface(Modifier.fillMaxSize(), color = background, contentColor = content) {
+        if (timer.status != TimerStatus.IDLE) TimeLevel(timer.remainingFraction(), level)
         if (landscape) {
             LandscapeTimer(timer, canLeave, viewModel::back, onCountRound, viewModel::removeLastRound) { controls(true) }
         } else {
             Column(
-                Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 14.dp, vertical = 14.dp),
+                Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
-                TimerHeader(timer = timer, canLeave = canLeave, onBack = viewModel::back)
+                TimerHeader(timer, canLeave, viewModel::back, viewModel::removeLastRound)
                 ClockArea(timer, onCountRound, Modifier.weight(1f).fillMaxWidth())
-                timer.progress()?.let { progress ->
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.fillMaxWidth().height(10.dp),
-                        color = content,
-                        trackColor = content.copy(alpha = .25f),
-                        drawStopIndicator = {},
-                    )
-                    Spacer(Modifier.height(16.dp))
-                }
-                TimerStats(timer, viewModel::removeLastRound)
-                Spacer(Modifier.height(16.dp))
                 controls(false)
             }
         }
@@ -210,6 +200,19 @@ fun ActiveTimerScreen(viewModel: AppViewModel, onStart: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { confirmStop = false }) { Text("Keep going") } },
         )
+    }
+}
+
+/** The brighter part of the screen sinks as time runs out, so the rest is visible without reading the clock. */
+@Composable
+private fun TimeLevel(remaining: Float, color: Color) {
+    val height by animateFloatAsState(remaining, tween(250, easing = LinearEasing), label = "time level")
+    Canvas(Modifier.fillMaxSize()) {
+        if (height <= 0f) return@Canvas
+        // The rounded bottom corners stay below the screen, and a full level hides the top ones as well.
+        val radius = 36.dp.toPx()
+        val top = size.height * (1 - height) - radius * ((height - .9f) / .1f).coerceIn(0f, 1f)
+        drawRoundRect(color, Offset(0f, top), Size(size.width, size.height - top + radius), CornerRadius(radius))
     }
 }
 
@@ -262,20 +265,9 @@ private fun LandscapeTimer(
         Box(Modifier.weight(1f).fillMaxSize()) {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                 ClockArea(timer, onCountRound, Modifier.weight(1f).fillMaxWidth(), compact = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (timer.currentRound != null && !timer.isFinishedMix()) {
-                        CompactStat("ROUND", "${timer.currentRound} / ${timer.totalRounds}")
-                    }
-                    if (timer.showsCountedRounds()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CompactStat("ROUNDS", timer.roundSplitsMillis.size.toString())
-                            RemoveRoundButton(timer, onRemoveRound)
-                        }
-                        timer.roundDurationsMillis().lastOrNull()?.let { CompactStat("LAST", formatElapsed(it)) }
-                    }
-                    if (timer.showsTotal()) CompactStat("TOTAL", formatElapsed(timer.elapsedMillis))
-                }
+                RoundInfo(timer, compact = true)
             }
+            if (timer.canRemoveRound()) RemoveRoundButton(onRemoveRound, Modifier.align(Alignment.TopEnd))
             if (canLeave) {
                 IconButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
@@ -289,44 +281,41 @@ private fun LandscapeTimer(
 }
 
 @Composable
-private fun CompactStat(label: String, value: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.labelLarge, color = mutedContentColor())
-        Text(value, Modifier.padding(start = 8.dp), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-    }
-}
-
-@Composable
-private fun TimerHeader(timer: TimerSnapshot, canLeave: Boolean, onBack: () -> Unit) {
+private fun TimerHeader(timer: TimerSnapshot, canLeave: Boolean, onBack: () -> Unit, onRemoveRound: () -> Unit) {
     Box(Modifier.fillMaxWidth().heightIn(min = 52.dp), contentAlignment = Alignment.Center) {
         if (canLeave) {
             IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
             }
         }
+        if (timer.canRemoveRound()) RemoveRoundButton(onRemoveRound, Modifier.align(Alignment.CenterEnd))
+        val mode = timer.config.mode
+        val detail = when {
+            mode is TimerMode.Mix -> "Block ${timer.blockIndex + 1} of ${mode.blocks().size}: ${timer.activeMode.summary()}"
+            timer.status == TimerStatus.IDLE -> mode.summary()
+            else -> null
+        }
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 52.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                (timer.config.workoutName ?: timer.config.mode.title()).uppercase(),
+                timer.config.workoutName ?: mode.title(),
                 style = MaterialTheme.typography.labelLarge,
-                letterSpacing = 1.5.sp,
-                fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
-            Text(
-                if (timer.config.mode is TimerMode.Mix) {
-                    "BLOCK ${timer.blockIndex + 1} / ${timer.config.mode.blocks().size} · ${timer.activeMode.summary()}"
-                } else timer.config.mode.detail(),
-                style = MaterialTheme.typography.labelMedium,
-                color = mutedContentColor(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
+            if (detail != null) {
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = mutedContentColor(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 }
@@ -346,47 +335,29 @@ private fun ClockArea(timer: TimerSnapshot, onCountRound: (() -> Unit)?, modifie
     ) {
         Text(
             timer.phaseLabel(),
-            fontSize = if (compact) 24.sp else 36.sp,
+            fontSize = if (compact) 24.sp else 34.sp,
             lineHeight = if (compact) 28.sp else 42.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 1.4.sp,
+            fontWeight = FontWeight.ExtraBold,
             textAlign = TextAlign.Center,
         )
         BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth(), contentAlignment = Alignment.Center) {
             FittedClock(timer.displayTime(), maxWidth, if (showSplits) minOf(maxHeight, 170.dp) else maxHeight)
         }
         TimerSecondaryTime(timer)
-        if (!compact) {
-            Text(
-                timer.timeCaption(),
-                color = mutedContentColor(),
-                style = MaterialTheme.typography.labelLarge,
-                letterSpacing = 1.1.sp,
-            )
-        }
+        if (!compact) RoundInfo(timer, Modifier.padding(top = 20.dp))
         val nextBlock = timer.nextBlock()
         if (nextBlock != null && timer.status != TimerStatus.FINISHED) {
             Text(
-                "NEXT  ${nextBlock.summary()}",
+                "Next: ${nextBlock.summary()}",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = if (compact) 0.dp else 12.dp),
-            )
-        }
-        if (onCountRound != null) {
-            Text(
-                "TAP TO COUNT A ROUND",
-                color = mutedContentColor(),
-                style = MaterialTheme.typography.labelLarge,
-                letterSpacing = 1.1.sp,
-                modifier = Modifier.padding(top = if (compact) 0.dp else 20.dp),
+                modifier = Modifier.padding(top = if (compact) 0.dp else 16.dp),
             )
         }
         if (showSplits) {
             if (compact) {
                 LazyRow(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    items(rows) { (label, time) -> CompactStat(label, time) }
+                    items(rows) { (label, time) -> Text("$label  $time", style = MaterialTheme.typography.titleMedium) }
                 }
             } else {
                 LazyColumn(Modifier.weight(1f).padding(top = 16.dp)) {
@@ -407,8 +378,8 @@ private fun FittedClock(text: String, maxWidth: Dp, maxHeight: Dp) {
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val style = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Black,
+        fontFamily = Manrope,
+        fontWeight = FontWeight.ExtraBold,
         letterSpacing = (-.03).em,
         fontFeatureSettings = "tnum",
     )
@@ -426,61 +397,72 @@ private fun FittedClock(text: String, maxWidth: Dp, maxHeight: Dp) {
 @Composable
 private fun TimerSecondaryTime(timer: TimerSnapshot) {
     val mode = timer.activeMode as? TimerMode.ForTime ?: return
-    if (mode.capMillis == null || timer.isFinishedMix() || timer.phase == TimerPhase.PREPARING) return
-    val label = if (timer.finishReason == FinishReason.TIME_CAP) "TIME CAP REACHED"
-    else "CAP REMAINING  ${formatClock(timer.remainingMillis ?: 0L)}"
+    if (mode.capMillis == null || timer.status == TimerStatus.IDLE || timer.isFinishedMix() || timer.phase == TimerPhase.PREPARING) return
+    val label = if (timer.finishReason == FinishReason.TIME_CAP) "Time cap reached"
+    else "${formatClock(timer.remainingMillis ?: 0L)} until the cap"
     Text(
         label,
         style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = .8.sp,
         modifier = Modifier.padding(vertical = 2.dp),
     )
 }
 
+/** Rounds and total time below the clock. Its height stays the same during a workout, so the clock never jumps. */
 @Composable
-private fun TimerStats(timer: TimerSnapshot, onRemoveRound: () -> Unit) {
-    if (timer.isFinishedMix()) return
-    val countsRounds = timer.showsCountedRounds()
-    Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (timer.currentRound != null) StatTile("ROUND", "${timer.currentRound} / ${timer.totalRounds}", Modifier.weight(1f))
-        if (countsRounds) {
-            StatTile("ROUNDS", timer.roundSplitsMillis.size.toString(), Modifier.weight(1.3f)) { RemoveRoundButton(timer, onRemoveRound) }
-            StatTile("LAST", timer.roundDurationsMillis().lastOrNull()?.let(::formatElapsed) ?: "–", Modifier.weight(1f))
+private fun RoundInfo(timer: TimerSnapshot, modifier: Modifier = Modifier, compact: Boolean = false) {
+    if (timer.status == TimerStatus.IDLE || timer.phase == TimerPhase.PREPARING) return
+    if (timer.isFinishedMix()) {
+        Text("Total time", modifier, style = MaterialTheme.typography.titleMedium)
+        return
+    }
+    val counted = timer.roundSplitsMillis.size
+    val countsRounds = timer.activeMode.countsRoundsManually()
+    val currentRound = timer.currentRound
+    val headline = when {
+        currentRound != null -> "Round $currentRound of ${timer.totalRounds}"
+        !countsRounds -> null
+        counted == 0 && timer.status == TimerStatus.RUNNING -> "Tap to count a round"
+        else -> roundCount(counted)
+    }
+    val lastRound = timer.roundDurationsMillis().lastOrNull()?.let { "Last one ${formatElapsed(it)}" }
+    val total = "Total ${formatElapsed(timer.elapsedMillis)}".takeIf { timer.showsTotal() }
+    val details = listOfNotNull(lastRound, total).joinToString("   ")
+    if (compact) {
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (headline != null) Text(headline, style = MaterialTheme.typography.titleLarge)
+            if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.titleMedium)
         }
-        if (timer.showsTotal()) StatTile("TOTAL", formatElapsed(timer.elapsedMillis), Modifier.weight(1f))
+        return
+    }
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        // Counted rounds fill one row of ten over and over, like tally marks.
+        if (countsRounds) RoundDots(filled = if (counted == 0) 0 else (counted - 1) % 10 + 1, total = 0)
+        else if (currentRound != null) RoundDots(currentRound, timer.totalRounds ?: 0)
+        if (headline != null) {
+            Text(headline, Modifier.padding(top = 10.dp), fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.ExtraBold)
+        }
+        Text(details, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/** With a known [total] the rounds to come are shown faded; more than twelve would not fit in one row. */
+@Composable
+private fun RoundDots(filled: Int, total: Int) {
+    Row(Modifier.height(18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (total > 12) return@Row
+        repeat(maxOf(filled, total)) { index ->
+            Surface(
+                Modifier.size(18.dp),
+                shape = CircleShape,
+                color = LocalContentColor.current.copy(alpha = if (index < filled) 1f else .28f),
+            ) {}
+        }
     }
 }
 
 @Composable
-private fun StatTile(label: String, value: String, modifier: Modifier, action: @Composable () -> Unit = {}) {
-    Surface(
-        modifier = modifier.fillMaxHeight(),
-        shape = RoundedCornerShape(18.dp),
-        color = LocalContentColor.current.copy(alpha = .12f),
-        contentColor = LocalContentColor.current,
-    ) {
-        Row(
-            Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(label, style = MaterialTheme.typography.labelMedium, color = mutedContentColor(), maxLines = 1)
-                Text(value, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-            }
-            action()
-        }
-    }
-}
-
-@Composable
-private fun RemoveRoundButton(timer: TimerSnapshot, onRemoveRound: () -> Unit) {
-    if (timer.roundSplitsMillis.isEmpty() || timer.status == TimerStatus.FINISHED) return
-    IconButton(onClick = onRemoveRound) { Icon(Icons.Default.RemoveCircleOutline, "Remove last round") }
+private fun RemoveRoundButton(onClick: () -> Unit, modifier: Modifier) {
+    IconButton(onClick, modifier) { Icon(Icons.AutoMirrored.Filled.Undo, "Remove last round") }
 }
 
 @Composable
@@ -489,7 +471,6 @@ private fun mutedContentColor(): Color = LocalContentColor.current.copy(alpha = 
 private data class TimerAction(
     val label: String,
     val icon: ImageVector? = null,
-    val outlined: Boolean = true,
     val onClick: () -> Unit,
 )
 
@@ -503,24 +484,24 @@ private fun TimerControls(
 ) {
     Button(
         onClick = primary.onClick,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = if (compact) 64.dp else 76.dp),
         colors = buttonColors,
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        primary.icon?.let { Icon(it, null, Modifier.size(23.dp)) }
-        Text(primary.label, Modifier.padding(start = 9.dp), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+        primary.icon?.let { Icon(it, null, Modifier.size(26.dp)) }
+        Text(primary.label, Modifier.padding(start = 9.dp), style = MaterialTheme.typography.titleLarge)
     }
     if (secondary.isEmpty()) return
     val button: @Composable (TimerAction, Modifier) -> Unit = { action, modifier ->
-        OutlinedButton(
+        Button(
             onClick = action.onClick,
-            modifier = modifier.heightIn(min = 50.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = content),
-            border = if (action.outlined) BorderStroke(1.dp, content.copy(alpha = .6f)) else null,
+            modifier = modifier.heightIn(min = 56.dp),
+            shape = MaterialTheme.shapes.large,
+            colors = ButtonDefaults.buttonColors(Color.Black.copy(alpha = .28f), content),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            Text(action.label, fontWeight = FontWeight.Bold)
+            Text(action.label, style = MaterialTheme.typography.titleMedium)
         }
     }
     if (compact) {
@@ -536,17 +517,25 @@ private fun TimerControls(
 }
 
 /** Saturated enough to recognize at a distance, dark enough for white text in both themes. */
+private fun TimerSnapshot.levelColor(): Color = when (status) {
+    TimerStatus.IDLE, TimerStatus.PAUSED -> Color(0xFF4A515E)
+    TimerStatus.PREPARING -> Color(0xFF9A5400)
+    TimerStatus.FINISHED -> Color(0xFF5B3E99)
+    TimerStatus.RUNNING -> if (phase == TimerPhase.REST) Color(0xFF12668B) else Color(0xFF13704A)
+}
+
+/** The same hue in a darker shade, behind the level and as the text color of the main button. */
 @Composable
 private fun TimerSnapshot.phaseBackground(): Color = when (status) {
     TimerStatus.IDLE -> MaterialTheme.colorScheme.background
-    TimerStatus.PAUSED -> Color(0xFF3F4552)
-    TimerStatus.PREPARING -> Color(0xFF945000)
-    TimerStatus.FINISHED -> Color(0xFF5B3E99)
-    TimerStatus.RUNNING -> if (phase == TimerPhase.REST) Color(0xFF12668B) else Color(0xFF147748)
+    TimerStatus.PAUSED -> Color(0xFF2F343D)
+    TimerStatus.PREPARING -> Color(0xFF653600)
+    TimerStatus.FINISHED -> Color(0xFF3F2A70)
+    TimerStatus.RUNNING -> if (phase == TimerPhase.REST) Color(0xFF0A4360) else Color(0xFF0B4A32)
 }
 
-private fun TimerSnapshot.showsCountedRounds(): Boolean =
-    activeMode.countsRoundsManually() && status != TimerStatus.IDLE && phase != TimerPhase.PREPARING && !isFinishedMix()
+private fun TimerSnapshot.canRemoveRound(): Boolean =
+    activeMode.countsRoundsManually() && roundSplitsMillis.isNotEmpty() && status != TimerStatus.FINISHED
 
 private fun TimerSnapshot.isFinishedMix(): Boolean = blockResults.isNotEmpty()
 
@@ -562,69 +551,35 @@ private fun TimerSnapshot.displayTime(): String = when {
 }
 
 private fun TimerSnapshot.phaseLabel(): String {
-    if (status == TimerStatus.IDLE) return "READY"
-    if (status == TimerStatus.PAUSED) return "PAUSED"
+    if (status == TimerStatus.IDLE) return "Ready"
+    if (status == TimerStatus.PAUSED) return "Paused"
     return when (phase) {
-        TimerPhase.PREPARING -> "GET READY"
-        TimerPhase.WORK -> "WORK"
-        TimerPhase.REST -> "REST"
-        TimerPhase.FINISHED -> if (finishReason == FinishReason.TIME_CAP) "TIME CAP" else "COMPLETE"
+        TimerPhase.PREPARING -> "Get ready"
+        TimerPhase.WORK -> "Work"
+        TimerPhase.REST -> "Rest"
+        TimerPhase.FINISHED -> if (finishReason == FinishReason.TIME_CAP) "Time cap" else "Complete"
         TimerPhase.RUNNING -> when (activeMode) {
-            is TimerMode.ForTime -> "FOR TIME"
+            is TimerMode.ForTime -> "For Time"
             is TimerMode.Amrap -> "AMRAP"
-            else -> "WORK"
+            else -> "Work"
         }
     }
 }
 
-private fun TimerSnapshot.timeCaption(): String = when {
-    status == TimerStatus.IDLE -> when (activeMode) {
-        is TimerMode.ForTime -> "ELAPSED"
-        is TimerMode.Amrap -> "WORKOUT DURATION"
-        is TimerMode.EveryXMinutes -> "FIRST INTERVAL"
-        is TimerMode.Intervals -> "FIRST WORK PERIOD"
-        is TimerMode.Rest, is TimerMode.Mix -> "REST"
-    }
-    phase == TimerPhase.PREPARING -> "STARTING IN"
-    isFinishedMix() -> "TOTAL TIME"
-    activeMode is TimerMode.ForTime -> "ELAPSED"
-    activeMode is TimerMode.EveryXMinutes -> "UNTIL NEXT ROUND"
-    phase == TimerPhase.WORK -> "WORK REMAINING"
-    phase == TimerPhase.REST -> "REST REMAINING"
-    else -> "REMAINING"
-}
-
-private fun TimerSnapshot.progress(): Float? {
-    if (status == TimerStatus.IDLE || isFinishedMix()) return null
+/** How much of the current countdown is left; a full level where there is nothing to count down. */
+private fun TimerSnapshot.remainingFraction(): Float {
+    if (status == TimerStatus.FINISHED) return 1f
     if (phase == TimerPhase.PREPARING) {
-        val total = config.preStartSeconds.coerceAtLeast(1).toFloat()
-        return (1f - (preStartRemainingSeconds ?: 0) / total).coerceIn(0f, 1f)
+        return ((preStartRemainingSeconds ?: 0).toFloat() / config.preStartSeconds.coerceAtLeast(1)).coerceIn(0f, 1f)
     }
-    val remaining: Long
-    val duration: Long
-    when (val mode = activeMode) {
-        is TimerMode.ForTime -> {
-            if (mode.capMillis == null) return null
-            remaining = remainingMillis ?: 0L
-            duration = mode.capMillis
-        }
-        is TimerMode.Amrap -> { remaining = remainingMillis ?: 0L; duration = mode.durationMillis }
-        is TimerMode.EveryXMinutes -> { remaining = intervalRemainingMillis ?: 0L; duration = mode.intervalMillis }
-        is TimerMode.Intervals -> {
-            remaining = intervalRemainingMillis ?: 0L
-            duration = if (phase == TimerPhase.REST) mode.restMillis else mode.workMillis
-        }
-        is TimerMode.Rest -> { remaining = remainingMillis ?: 0L; duration = mode.durationMillis }
-        is TimerMode.Mix -> return null
+    val (remaining, duration) = when (val mode = activeMode) {
+        is TimerMode.ForTime -> remainingMillis to mode.capMillis
+        is TimerMode.Amrap -> remainingMillis to mode.durationMillis
+        is TimerMode.EveryXMinutes -> intervalRemainingMillis to mode.intervalMillis
+        is TimerMode.Intervals -> intervalRemainingMillis to if (phase == TimerPhase.REST) mode.restMillis else mode.workMillis
+        is TimerMode.Rest -> remainingMillis to mode.durationMillis
+        is TimerMode.Mix -> null to null
     }
-    if (duration <= 0) return null
-    return (1f - remaining.toFloat() / duration).coerceIn(0f, 1f)
-}
-
-private fun TimerMode.detail(): String = when (this) {
-    is TimerMode.ForTime -> capMillis?.let { "FOR TIME · ${formatClock(it)} CAP" } ?: "FOR TIME"
-    is TimerMode.Amrap -> "${formatClock(durationMillis)} AMRAP"
-    is TimerMode.EveryXMinutes -> "EVERY ${formatClock(intervalMillis)} · $rounds ROUNDS"
-    is TimerMode.Rest, is TimerMode.Mix -> summary()
-    is TimerMode.Intervals -> "${workMillis / 1_000}s WORK · ${restMillis / 1_000}s REST · $rounds ROUNDS"
+    if (remaining == null || duration == null || duration <= 0L) return 1f
+    return (remaining.toFloat() / duration).coerceIn(0f, 1f)
 }

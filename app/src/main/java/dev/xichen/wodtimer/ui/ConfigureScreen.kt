@@ -1,19 +1,20 @@
 package dev.xichen.wodtimer.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -28,20 +29,21 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -58,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -74,20 +77,52 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ConfigureScreen(viewModel: AppViewModel) {
+fun ConfigureScreen(viewModel: AppViewModel, onStart: () -> Unit) {
     val preset by viewModel.draft.collectAsStateWithLifecycle()
+    val isNew = preset.id == 0L
+    var naming by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Set up ${preset.mode.label()}") },
+                title = { Text(preset.mode.label(), style = MaterialTheme.typography.headlineSmall) },
                 navigationIcon = { IconButton(viewModel::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background, scrolledContainerColor = MaterialTheme.colorScheme.background),
             )
+        },
+        bottomBar = {
+            Column(
+                Modifier.background(MaterialTheme.colorScheme.background).navigationBarsPadding()
+                    .padding(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Button(
+                    onClick = {
+                        viewModel.startDraft()
+                        onStart()
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp),
+                ) {
+                    Icon(Icons.Default.PlayArrow, null, Modifier.size(26.dp))
+                    Text("Start", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleLarge)
+                }
+                TextButton(
+                    onClick = { if (isNew) naming = true else viewModel.save() },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onBackground),
+                ) { Text(if (isNew) "Save as preset" else "Save changes") }
+            }
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             when (preset.mode) {
                 PresetMode.FOR_TIME -> {
@@ -127,41 +162,43 @@ fun ConfigureScreen(viewModel: AppViewModel) {
             }
             if (preset.mode == PresetMode.MIX) {
                 MixEditor(preset.mixBlocks) { blocks -> viewModel.updateDraft { it.copy(mixBlocks = blocks) } }
-                CountStepper("Repeat all blocks", preset.rounds, 1, 1, MAX_MIX_REPEATS) { value ->
+                CountStepper("Repeat all", preset.rounds, 1, 1, MAX_MIX_REPEATS) { value ->
                     viewModel.updateDraft { it.copy(rounds = value) }
                 }
                 Text(
                     preset.mixMode().totalDurationMillis()?.let { "Total time ${formatClock(it)}" }
-                        ?: "Total time is open: a For Time block without a cap runs until you tap Next.",
+                        ?: "Total time is open: a For Time block without a cap runs until you tap Next block.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            CountStepper("Get ready (seconds)", preset.preStartSeconds, 5, 0, 60) { value ->
+            CountStepper("Get ready, seconds", preset.preStartSeconds, 5, 0, 60) { value ->
                 viewModel.updateDraft { it.copy(preStartSeconds = value) }
             }
             Toggle("Sound cues", preset.soundEnabled) { value -> viewModel.updateDraft { it.copy(soundEnabled = value) } }
             Toggle("Vibration", preset.vibrationEnabled) { value -> viewModel.updateDraft { it.copy(vibrationEnabled = value) } }
             Toggle("Final-seconds warning", preset.warningEnabled) { value -> viewModel.updateDraft { it.copy(warningEnabled = value) } }
-            OutlinedTextField(
-                value = preset.name,
-                onValueChange = { value -> viewModel.updateDraft { it.copy(name = value) } },
-                label = { Text("Preset name (for saving)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(4.dp))
-            Button(
-                onClick = viewModel::startDraft,
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text("CONTINUE") }
-            if (preset.id == 0L) {
-                OutlinedButton(
-                    onClick = viewModel::save,
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                ) { Text("SAVE AS PRESET") }
+            if (!isNew) {
+                OutlinedTextField(
+                    value = preset.name,
+                    onValueChange = { value -> viewModel.updateDraft { it.copy(name = value) } },
+                    label = { Text("Preset name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-            Spacer(Modifier.height(20.dp))
         }
+    }
+    if (naming) {
+        var name by remember { mutableStateOf(preset.name) }
+        AlertDialog(
+            onDismissRequest = { naming = false },
+            title = { Text("Save as preset") },
+            text = {
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = { Button(onClick = { naming = false; viewModel.save(name) }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -227,11 +264,7 @@ private fun MixBlockCard(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, if (open) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-    ) {
+    Tile {
         Column {
             Row(
                 Modifier.fillMaxWidth()
@@ -336,7 +369,7 @@ private fun Stepper(
     onEdit: () -> Unit,
     onChange: (Long) -> Unit,
 ) {
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+    Tile(shape = MaterialTheme.shapes.extraLarge) {
         Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             StepButton(Icons.Default.Remove, "Decrease $label", enabled = value > min) {
                 onChange(steppedValue(value, step, up = false, min, max))
@@ -348,7 +381,7 @@ private fun Stepper(
             ) {
                 Text(
                     label,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
@@ -383,7 +416,8 @@ private fun StepButton(icon: ImageVector, description: String, enabled: Boolean,
         onClick = { if (!repeated) currentOnStep() },
         enabled = enabled,
         interactionSource = interactionSource,
-        modifier = Modifier.size(60.dp),
+        modifier = Modifier.size(64.dp),
+        shape = MaterialTheme.shapes.medium,
     ) {
         Icon(icon, description, Modifier.size(28.dp))
     }
@@ -427,18 +461,24 @@ private fun NumericField(label: String, text: String, modifier: Modifier, onChan
 @Composable
 private fun Toggle(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Switch) { onChecked(!checked) }.padding(vertical = 6.dp),
+        Modifier.fillMaxWidth().clickable(role = Role.Switch) { onChecked(!checked) }.padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = null)
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = if (isSystemInDarkTheme()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primaryContainer,
+            ),
+        )
     }
 }
 
-private fun PresetMode.label() = when (this) {
+internal fun PresetMode.label() = when (this) {
     PresetMode.FOR_TIME -> "For Time"
     PresetMode.AMRAP -> "AMRAP"
-    PresetMode.EVERY_X_MINUTES -> "Every X Minutes"
+    PresetMode.EVERY_X_MINUTES -> "EMOM"
     PresetMode.INTERVALS -> "Intervals"
     PresetMode.MIX -> "Mix"
 }

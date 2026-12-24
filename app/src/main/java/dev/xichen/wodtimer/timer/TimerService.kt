@@ -10,6 +10,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import dev.xichen.wodtimer.MainActivity
+import dev.xichen.wodtimer.R
 import dev.xichen.wodtimer.WodTimerApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,7 +89,7 @@ class TimerService : Service() {
     private fun notification(state: TimerSnapshot?): Notification {
         val text = state?.let(::notificationText) ?: "Timer active"
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setSmallIcon(R.drawable.ic_stat_timer)
             .setContentTitle(state?.config?.workoutName ?: state?.config?.mode?.title() ?: "WOD Timer")
             .setContentText(text)
             .setContentIntent(openApp)
