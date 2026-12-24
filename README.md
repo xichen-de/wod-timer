@@ -12,30 +12,37 @@
   <a href="https://github.com/xichen-de/wod-timer/actions/workflows/android-ci.yml"><img src="https://github.com/xichen-de/wod-timer/actions/workflows/android-ci.yml/badge.svg?branch=main" alt="Android CI"></a>
 </p>
 
-WOD Timer is a local Android timer for CrossFit and functional-fitness workouts. It supports For Time, AMRAP, Every-X-Minutes, and work/rest intervals, with reusable presets.
+WOD Timer is a local Android timer for CrossFit and functional-fitness workouts. It supports For Time, AMRAP, EMOM, and work/rest intervals, combines them into one Mix workout, and saves any setup as a preset.
 
 ## Screenshots
 
 <table>
   <tr>
-    <td align="center"><strong>Quick start and presets</strong></td>
-    <td align="center"><strong>Active workout</strong></td>
+    <td align="center"><strong>Start again or pick a mode</strong></td>
+    <td align="center"><strong>Combine blocks into a Mix</strong></td>
+    <td align="center"><strong>Read it from across the gym</strong></td>
+    <td align="center"><strong>Light and dark themes</strong></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/home.png" alt="WOD Timer quick-start screen" width="320"></td>
-    <td><img src="docs/screenshots/active-timer.png" alt="Interval workout in progress" width="320"></td>
+    <td><img src="docs/screenshots/home.png" alt="Home screen with the last workout, the five modes and saved presets" width="220"></td>
+    <td><img src="docs/screenshots/mix-setup.png" alt="Setup of a Mix workout with AMRAP, rest, EMOM and For Time blocks" width="220"></td>
+    <td><img src="docs/screenshots/active-timer.png" alt="Interval workout in its work phase, with the colored area showing the time left" width="220"></td>
+    <td><img src="docs/screenshots/home-dark.png" alt="Home screen in the dark theme" width="220"></td>
   </tr>
 </table>
 
 ## What it supports
 
-- For Time with an optional time cap, AMRAP, Every X Minutes, and work/rest intervals
+- For Time with an optional time cap, AMRAP, EMOM with any interval length, and work/rest intervals
+- Mix workouts: put any modes and rests in a row, repeat the whole sequence, and move on early with **Next block** (which can be undone for 10 seconds)
+- One tap to repeat the last workout
 - Tap-to-count rounds with split times for For Time and AMRAP
-- Full-screen phase colors and a clock sized to be read from across the gym
+- Full-screen phase colors: orange to get ready, green for work, blue for rest; the brighter area sinks as time runs out
+- A clock sized to be read from across the gym
 - Quick +/- setup that remembers the last settings of each mode
 - Reusable presets with backup and restore
-- Sound and vibration cues, with an optional final-seconds warning
-- Pause, resume, reset, and background timing
+- Sound and vibration cues, also with the screen locked, and an optional final-seconds warning
+- Pause, resume, and reset; an accidental For Time finish can be undone
 - Automatic immersive landscape timer
 - Automatic light and dark themes
 - Fully offline operation with no accounts, ads, analytics, or network permission
@@ -76,4 +83,4 @@ Download the signed APK from [GitHub Releases](https://github.com/xichen-de/wod-
 
 ## License
 
-WOD Timer is available under the [MIT License](LICENSE).
+WOD Timer is available under the [MIT License](LICENSE). The bundled [Manrope](https://github.com/googlefonts/manrope) font is licensed under the [SIL Open Font License 1.1](app/src/main/assets/licenses/Manrope-OFL.txt).
