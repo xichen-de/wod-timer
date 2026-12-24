@@ -47,13 +47,42 @@ class TimerController(
                 cuePlayer.play(Cue.COUNTDOWN, state.config)
             }
         }
-        ContextCompat.startForegroundService(appContext, Intent(appContext, TimerService::class.java))
+        startService()
         startTicker()
     }
 
     fun pause() { engine?.pause(now()); publish() }
     fun resume() { engine?.resume(now()); publish(); startTicker() }
-    fun stop() { engine?.stop(now()); previous = null; publish() }
+    fun addRound() { engine?.addRound(now()); publish() }
+    fun removeLastRound() { engine?.removeLastRound(now()); publish() }
+
+    fun nextBlock() {
+        val finishing = _state.value?.isLastBlock() == true
+        if (finishing) stop() else { engine?.nextBlock(now()); publish() }
+    }
+
+    fun undoNextBlock() {
+        engine?.undoNextBlock(now())
+        previous = null
+        publish()
+    }
+
+    fun stop() {
+        // Finishing For Time is an achievement worth a cue; ending another mode early stays silent.
+        if (_state.value?.activeMode !is TimerMode.ForTime) previous = null
+        engine?.stop(now())
+        publish()
+    }
+
+    /** Returns to a workout that was finished by an accidental tap. */
+    fun undoStop() {
+        engine?.undoStop(now())
+        previous = null
+        publish()
+        if (_state.value?.status.let { it == null || it == TimerStatus.FINISHED || it == TimerStatus.IDLE }) return
+        startService()
+        startTicker()
+    }
 
     fun reset() {
         engine?.reset()
@@ -61,6 +90,10 @@ class TimerController(
         publish()
         ticker?.cancel()
         appContext.stopService(Intent(appContext, TimerService::class.java))
+    }
+
+    private fun startService() {
+        ContextCompat.startForegroundService(appContext, Intent(appContext, TimerService::class.java))
     }
 
     private fun startTicker() {

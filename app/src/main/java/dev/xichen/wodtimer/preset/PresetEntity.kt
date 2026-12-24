@@ -20,16 +20,17 @@ data class PresetEntity(
     val warningEnabled: Boolean,
     @ColumnInfo(defaultValue = "0") val forTimeCapEnabled: Boolean,
     val position: Int,
+    @ColumnInfo(defaultValue = "") val mixBlocks: String,
 )
 
 fun PresetEntity.toDomain() = Preset(
     id, name, PresetMode.valueOf(mode), durationMillis, intervalMillis, workMillis,
     restMillis, rounds, preStartSeconds, soundEnabled, vibrationEnabled, warningEnabled,
-    forTimeCapEnabled, position,
+    forTimeCapEnabled, position, MixCodec.decode(mixBlocks),
 )
 
 fun Preset.toEntity() = PresetEntity(
     id, name.trim(), mode.name, durationMillis, intervalMillis, workMillis,
     restMillis, rounds, preStartSeconds, soundEnabled, vibrationEnabled, warningEnabled,
-    forTimeCapEnabled, position,
+    forTimeCapEnabled, position, MixCodec.encode(mixBlocks),
 )

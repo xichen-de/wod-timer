@@ -11,15 +11,27 @@ class TimerEngine(
     private var pausedAtMillis = 0L
     private var pausedDurationMillis = 0L
     private var statusBeforePause = TimerStatus.RUNNING
+    private var statusBeforeStop: TimerStatus? = null
     private var stoppedElapsedMillis: Long? = null
     private var finishReason: FinishReason? = null
+
+    private val blocks = config.mode.blocks()
+
+    /** Workout time at which the athlete ended a block by hand, by block index. */
+    private var manualBlockEnds = emptyMap<Int, Long>()
+
+    /** Workout time of every counted round, across all blocks. */
+    private var roundSplitsMillis = emptyList<Long>()
 
     fun start(nowMillis: Long) {
         if (status != TimerStatus.IDLE && status != TimerStatus.FINISHED) return
         startedAtMillis = nowMillis
         pausedDurationMillis = 0L
+        statusBeforeStop = null
         stoppedElapsedMillis = null
         finishReason = null
+        roundSplitsMillis = emptyList()
+        manualBlockEnds = emptyMap()
         status = if (config.preStartSeconds > 0) TimerStatus.PREPARING else TimerStatus.RUNNING
     }
 
@@ -42,9 +54,20 @@ class TimerEngine(
         refreshStatus(nowMillis)
         if (status == TimerStatus.RUNNING || status == TimerStatus.PREPARING || status == TimerStatus.PAUSED) {
             stoppedElapsedMillis = workoutElapsed(nowMillis)
+            statusBeforeStop = status
             finishReason = FinishReason.COMPLETED
             status = TimerStatus.FINISHED
         }
+    }
+
+    /** Reverts a manual [stop] as if it never happened, so an accidental tap costs no workout time. */
+    fun undoStop(nowMillis: Long) {
+        if (status != TimerStatus.FINISHED) return
+        status = statusBeforeStop ?: return
+        statusBeforeStop = null
+        stoppedElapsedMillis = null
+        finishReason = null
+        refreshStatus(nowMillis)
     }
 
     fun reset() {
@@ -52,8 +75,46 @@ class TimerEngine(
         startedAtMillis = 0L
         pausedAtMillis = 0L
         pausedDurationMillis = 0L
+        statusBeforeStop = null
         stoppedElapsedMillis = null
         finishReason = null
+        roundSplitsMillis = emptyList()
+        manualBlockEnds = emptyMap()
+    }
+
+    fun addRound(nowMillis: Long) {
+        refreshStatus(nowMillis)
+        if (status != TimerStatus.RUNNING) return
+        val elapsed = workoutElapsed(nowMillis)
+        val block = blockAt(elapsed)
+        if (!blocks[block.index].countsRoundsManually()) return
+        // A bouncing or double tap is never a real round.
+        if (elapsed - maxOf(block.startMillis, roundSplitsMillis.lastOrNull() ?: 0L) < MIN_ROUND_MILLIS) return
+        roundSplitsMillis = roundSplitsMillis + elapsed
+    }
+
+    fun removeLastRound(nowMillis: Long) {
+        if (status != TimerStatus.RUNNING && status != TimerStatus.PAUSED) return
+        val block = blockAt(workoutElapsed(nowMillis))
+        if ((roundSplitsMillis.lastOrNull() ?: return) > block.startMillis) roundSplitsMillis = roundSplitsMillis.dropLast(1)
+    }
+
+    /** Ends the running block now, or the whole workout if it was the last one. */
+    fun nextBlock(nowMillis: Long) {
+        refreshStatus(nowMillis)
+        if (status != TimerStatus.RUNNING) return
+        val elapsed = workoutElapsed(nowMillis)
+        val index = blockAt(elapsed).index
+        if (index == blocks.lastIndex) stop(nowMillis) else manualBlockEnds = manualBlockEnds + (index to elapsed)
+    }
+
+    /** Returns to the block ended by [nextBlock] as if it had kept running. */
+    fun undoNextBlock(nowMillis: Long) {
+        refreshStatus(nowMillis)
+        if (status != TimerStatus.RUNNING && status != TimerStatus.PAUSED) return
+        val elapsed = workoutElapsed(nowMillis)
+        val block = blockAt(elapsed)
+        if (canUndoNextBlock(block, elapsed)) manualBlockEnds = manualBlockEnds - (block.index - 1)
     }
 
     fun snapshot(nowMillis: Long): TimerSnapshot {
@@ -73,13 +134,14 @@ class TimerEngine(
                 elapsedMillis = 0L,
                 remainingMillis = null,
                 currentRound = null,
-                totalRounds = totalRounds(),
+                totalRounds = blocks.first().scheduledRounds(),
+                activeMode = blocks.first(),
                 preStartRemainingSeconds = ceil(remaining / 1_000.0).toInt(),
             )
         }
 
         val elapsed = stoppedElapsedMillis ?: (activeSinceStart - prepMillis).coerceAtLeast(0L)
-        return runningSnapshot(elapsed, status)
+        return runningSnapshot(elapsed)
     }
 
     private fun refreshStatus(nowMillis: Long) {
@@ -87,7 +149,7 @@ class TimerEngine(
         val active = (nowMillis - startedAtMillis - pausedDurationMillis).coerceAtLeast(0L)
         val prep = config.preStartSeconds * 1_000L
         if (active >= prep && status == TimerStatus.PREPARING) status = TimerStatus.RUNNING
-        val total = config.mode.totalDurationMillis()
+        val total = totalMillis()
         if (status == TimerStatus.RUNNING && total != null && active - prep >= total) {
             stoppedElapsedMillis = total
             finishReason = if (config.mode is TimerMode.ForTime) FinishReason.TIME_CAP else FinishReason.DURATION_COMPLETE
@@ -101,53 +163,110 @@ class TimerEngine(
             .coerceAtLeast(0L)
     }
 
-    private fun idleSnapshot() = TimerSnapshot(
-        config = config,
-        status = TimerStatus.IDLE,
-        phase = when (config.mode) {
-            is TimerMode.Intervals -> TimerPhase.WORK
-            else -> TimerPhase.RUNNING
-        },
-        elapsedMillis = 0L,
-        remainingMillis = config.mode.totalDurationMillis(),
-        currentRound = totalRounds()?.let { 1 },
-        totalRounds = totalRounds(),
-        intervalRemainingMillis = when (val mode = config.mode) {
-            is TimerMode.EveryXMinutes -> mode.intervalMillis
-            is TimerMode.Intervals -> mode.workMillis
-            else -> null
-        },
-    )
+    private data class BlockPosition(val index: Int, val startMillis: Long)
 
-    private fun runningSnapshot(elapsedMillis: Long, currentStatus: TimerStatus): TimerSnapshot {
-        val mode = config.mode
-        val total = mode.totalDurationMillis()
-        val clampedElapsed = total?.let { elapsedMillis.coerceAtMost(it) } ?: elapsedMillis
-        val finished = currentStatus == TimerStatus.FINISHED
-        return when (mode) {
-            is TimerMode.ForTime -> TimerSnapshot(
-                config, currentStatus, if (finished) TimerPhase.FINISHED else TimerPhase.RUNNING,
-                clampedElapsed, mode.capMillis?.let { (it - clampedElapsed).coerceAtLeast(0L) }, null, null,
-                finishReason = finishReason,
-            )
-            is TimerMode.Amrap -> TimerSnapshot(
-                config, currentStatus, if (finished) TimerPhase.FINISHED else TimerPhase.RUNNING,
-                clampedElapsed, (mode.durationMillis - clampedElapsed).coerceAtLeast(0L), null, null,
-                finishReason = finishReason,
-            )
-            is TimerMode.EveryXMinutes -> {
-                val round = ((clampedElapsed / mode.intervalMillis).toInt() + 1).coerceAtMost(mode.rounds)
-                val within = if (finished) mode.intervalMillis else clampedElapsed % mode.intervalMillis
-                TimerSnapshot(
-                    config, currentStatus, if (finished) TimerPhase.FINISHED else TimerPhase.RUNNING,
-                    clampedElapsed, (total!! - clampedElapsed).coerceAtLeast(0L), round, mode.rounds,
-                    intervalRemainingMillis = if (finished) 0L else mode.intervalMillis - within,
-                    finishReason = finishReason,
-                )
-            }
-            is TimerMode.Intervals -> intervalSnapshot(mode, clampedElapsed, currentStatus, finished)
+    /** Null while an uncapped For Time block is still open. */
+    private fun blockEnd(index: Int, startMillis: Long): Long? =
+        manualBlockEnds[index] ?: blocks[index].totalDurationMillis()?.let { startMillis + it }
+
+    private fun totalMillis(): Long? =
+        blocks.indices.fold(0L) { start, index -> blockEnd(index, start) ?: return null }
+
+    private fun blockAt(elapsedMillis: Long): BlockPosition {
+        var start = 0L
+        for (index in 0 until blocks.lastIndex) {
+            val end = blockEnd(index, start)
+            if (end == null || elapsedMillis < end) return BlockPosition(index, start)
+            start = end
+        }
+        return BlockPosition(blocks.lastIndex, start)
+    }
+
+    private fun canUndoNextBlock(block: BlockPosition, elapsedMillis: Long): Boolean =
+        block.index - 1 in manualBlockEnds && elapsedMillis - block.startMillis < UNDO_BLOCK_MILLIS
+
+    private fun idleSnapshot(): TimerSnapshot {
+        val mode = blocks.first()
+        return TimerSnapshot(
+            config = config,
+            status = TimerStatus.IDLE,
+            phase = when (mode) {
+                is TimerMode.Intervals -> TimerPhase.WORK
+                is TimerMode.Rest -> TimerPhase.REST
+                else -> TimerPhase.RUNNING
+            },
+            elapsedMillis = 0L,
+            remainingMillis = mode.totalDurationMillis(),
+            currentRound = mode.scheduledRounds()?.let { 1 },
+            totalRounds = mode.scheduledRounds(),
+            intervalRemainingMillis = when (mode) {
+                is TimerMode.EveryXMinutes -> mode.intervalMillis
+                is TimerMode.Intervals -> mode.workMillis
+                else -> null
+            },
+            activeMode = mode,
+        )
+    }
+
+    private fun runningSnapshot(elapsedMillis: Long): TimerSnapshot {
+        val elapsed = totalMillis()?.let { elapsedMillis.coerceAtMost(it) } ?: elapsedMillis
+        val finished = status == TimerStatus.FINISHED
+        val block = blockAt(elapsed)
+        val mode = blocks[block.index]
+        return blockSnapshot(mode, elapsed - block.startMillis, status, finished).copy(
+            elapsedMillis = elapsed,
+            activeMode = mode,
+            activeElapsedMillis = elapsed - block.startMillis,
+            blockIndex = block.index,
+            roundSplitsMillis = roundSplitsMillis.filter { it > block.startMillis }.map { it - block.startMillis },
+            canUndoNextBlock = !finished && canUndoNextBlock(block, elapsed),
+            blockResults = if (finished && config.mode is TimerMode.Mix) blockResults(elapsed) else emptyList(),
+        )
+    }
+
+    private fun blockResults(elapsedMillis: Long): List<BlockResult> {
+        var start = 0L
+        return (0..blockAt(elapsedMillis).index).map { index ->
+            val end = minOf(blockEnd(index, start) ?: elapsedMillis, elapsedMillis)
+            BlockResult(blocks[index], end - start, roundSplitsMillis.count { it > start && it <= end }).also { start = end }
         }
     }
+
+    /** The view of a single block, with times relative to its start. */
+    private fun blockSnapshot(
+        mode: TimerMode,
+        elapsed: Long,
+        currentStatus: TimerStatus,
+        finished: Boolean,
+    ): TimerSnapshot = when (mode) {
+        is TimerMode.ForTime -> openSnapshot(mode.capMillis, elapsed, currentStatus, finished, TimerPhase.RUNNING)
+        is TimerMode.Amrap -> openSnapshot(mode.durationMillis, elapsed, currentStatus, finished, TimerPhase.RUNNING)
+        is TimerMode.Rest -> openSnapshot(mode.durationMillis, elapsed, currentStatus, finished, TimerPhase.REST)
+        is TimerMode.EveryXMinutes -> {
+            val round = ((elapsed / mode.intervalMillis).toInt() + 1).coerceAtMost(mode.rounds)
+            val within = if (finished) mode.intervalMillis else elapsed % mode.intervalMillis
+            TimerSnapshot(
+                config, currentStatus, if (finished) TimerPhase.FINISHED else TimerPhase.RUNNING,
+                elapsed, (mode.totalDurationMillis()!! - elapsed).coerceAtLeast(0L), round, mode.rounds,
+                intervalRemainingMillis = if (finished) 0L else mode.intervalMillis - within,
+                finishReason = finishReason,
+            )
+        }
+        is TimerMode.Intervals -> intervalSnapshot(mode, elapsed, currentStatus, finished)
+        is TimerMode.Mix -> error("A MIX cannot contain another MIX.")
+    }
+
+    private fun openSnapshot(
+        durationMillis: Long?,
+        elapsed: Long,
+        currentStatus: TimerStatus,
+        finished: Boolean,
+        phase: TimerPhase,
+    ) = TimerSnapshot(
+        config, currentStatus, if (finished) TimerPhase.FINISHED else phase,
+        elapsed, durationMillis?.let { (it - elapsed).coerceAtLeast(0L) }, null, null,
+        finishReason = finishReason,
+    )
 
     private fun intervalSnapshot(
         mode: TimerMode.Intervals,
@@ -174,9 +293,14 @@ class TimerEngine(
         )
     }
 
-    private fun totalRounds(): Int? = when (val mode = config.mode) {
-        is TimerMode.EveryXMinutes -> mode.rounds
-        is TimerMode.Intervals -> mode.rounds
+    private fun TimerMode.scheduledRounds(): Int? = when (this) {
+        is TimerMode.EveryXMinutes -> rounds
+        is TimerMode.Intervals -> rounds
         else -> null
+    }
+
+    private companion object {
+        const val MIN_ROUND_MILLIS = 1_000L
+        const val UNDO_BLOCK_MILLIS = 10_000L
     }
 }

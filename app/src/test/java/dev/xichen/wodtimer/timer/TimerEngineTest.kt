@@ -31,6 +31,73 @@ class TimerEngineTest {
         assertEquals(6 * 60_000L, completed.remainingMillis)
     }
 
+    @Test fun `undoing an accidental finish loses no time`() {
+        val engine = TimerEngine(TimerConfig(TimerMode.ForTime(capMillis = 10 * 60_000L), preStartSeconds = 0))
+        engine.start(0)
+        engine.stop(60_000)
+        engine.undoStop(65_000)
+
+        val resumed = engine.snapshot(70_000)
+        assertEquals(TimerStatus.RUNNING, resumed.status)
+        assertEquals(null, resumed.finishReason)
+        assertEquals(70_000L, resumed.elapsedMillis)
+    }
+
+    @Test fun `undoing a finish while paused returns to the pause`() {
+        val engine = TimerEngine(TimerConfig(TimerMode.ForTime(), preStartSeconds = 0))
+        engine.start(0)
+        engine.pause(60_000)
+        engine.stop(70_000)
+        engine.undoStop(80_000)
+
+        assertEquals(TimerStatus.PAUSED, engine.snapshot(90_000).status)
+        assertEquals(60_000L, engine.snapshot(90_000).elapsedMillis)
+        engine.resume(100_000)
+        assertEquals(65_000L, engine.snapshot(105_000).elapsedMillis)
+    }
+
+    @Test fun `undo does not reopen a workout that reached its cap`() {
+        val engine = TimerEngine(TimerConfig(TimerMode.ForTime(capMillis = 60_000), preStartSeconds = 0))
+        engine.start(0)
+        engine.snapshot(60_001)
+        engine.undoStop(61_000)
+        assertEquals(TimerStatus.FINISHED, engine.snapshot(62_000).status)
+
+        // The cap can also pass between an accidental finish and the undo.
+        engine.start(100_000)
+        engine.stop(150_000)
+        engine.undoStop(170_000)
+        assertEquals(FinishReason.TIME_CAP, engine.snapshot(171_000).finishReason)
+    }
+
+    @Test fun `counted rounds keep split times through pause and undo`() {
+        val engine = TimerEngine(TimerConfig(TimerMode.Amrap(10 * 60_000L), preStartSeconds = 3))
+        engine.start(0)
+        engine.addRound(2_000) // Still counting down.
+        engine.addRound(63_000)
+        engine.addRound(63_400) // Double tap.
+        engine.pause(70_000)
+        engine.addRound(80_000) // Paused.
+        engine.resume(90_000)
+        engine.addRound(143_000)
+
+        assertEquals(listOf(60_000L, 120_000L), engine.snapshot(143_000).roundSplitsMillis)
+        assertEquals(listOf(60_000L, 60_000L), engine.snapshot(143_000).roundDurationsMillis())
+
+        engine.removeLastRound(143_500)
+        assertEquals(listOf(60_000L), engine.snapshot(144_000).roundSplitsMillis)
+        engine.reset()
+        engine.start(200_000)
+        assertEquals(emptyList<Long>(), engine.snapshot(210_000).roundSplitsMillis)
+    }
+
+    @Test fun `scheduled rounds cannot be counted by hand`() {
+        val engine = TimerEngine(TimerConfig(TimerMode.EveryXMinutes(60_000, 5), preStartSeconds = 0))
+        engine.start(0)
+        engine.addRound(10_000)
+        assertEquals(emptyList<Long>(), engine.snapshot(10_000).roundSplitsMillis)
+    }
+
     @Test fun `amrap preparation and finish use absolute elapsed time`() {
         val engine = TimerEngine(TimerConfig(TimerMode.Amrap(60_000), preStartSeconds = 3))
         engine.start(10_000)

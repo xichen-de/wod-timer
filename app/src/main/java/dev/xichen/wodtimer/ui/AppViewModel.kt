@@ -9,15 +9,16 @@ import dev.xichen.wodtimer.preset.Preset
 import dev.xichen.wodtimer.preset.PresetBackup
 import dev.xichen.wodtimer.preset.PresetMode
 import dev.xichen.wodtimer.preset.defaultPreset
+import dev.xichen.wodtimer.preset.suggestedName
 import dev.xichen.wodtimer.timer.TimerSnapshot
 import dev.xichen.wodtimer.timer.TimerStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -46,31 +47,49 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _message = MutableStateFlow<String?>(null)
     val message = _message.asStateFlow()
 
+    /** What is on the timer screen; unknown after the process was restarted during a workout. */
+    private var prepared: Preset? = null
+
+    fun lastUsed(mode: PresetMode): Preset = app.lastUsedSettings.load(mode)
+    fun lastStarted(): Preset? = app.lastUsedSettings.loadLastStarted()
+
     fun configure(mode: PresetMode) {
-        _draft.value = defaultPreset(mode)
+        _draft.value = app.lastUsedSettings.load(mode)
         _screen.value = AppScreen.CONFIGURE
     }
 
     fun edit(preset: Preset) { _draft.value = preset; _screen.value = AppScreen.CONFIGURE }
-    fun updateDraft(transform: (Preset) -> Preset) { _draft.value = transform(_draft.value) }
+    fun updateDraft(transform: (Preset) -> Preset) {
+        val old = _draft.value
+        val new = transform(old)
+        val nameIsSuggested = old.id == 0L && new.name == old.name && old.name == old.suggestedName()
+        _draft.value = if (nameIsSuggested) new.copy(name = new.suggestedName()) else new
+    }
 
-    fun save() = viewModelScope.launch {
-        repository.save(_draft.value)
+    fun save(name: String = _draft.value.name) = viewModelScope.launch {
+        repository.save(_draft.value.copy(name = name))
         _screen.value = AppScreen.HOME
     }
 
     fun launch(preset: Preset) {
         _draft.value = preset
-        controller.prepare(preset.toTimerConfig())
+        prepare(preset)
         _screen.value = AppScreen.TIMER
     }
 
     fun startDraft() {
         val draft = _draft.value
         if (draft.id != 0L) viewModelScope.launch { repository.save(draft) }
-        controller.prepare(draft.toTimerConfig())
+        else app.lastUsedSettings.save(draft)
+        prepare(draft)
         _screen.value = AppScreen.TIMER
     }
+
+    private fun prepare(preset: Preset) {
+        prepared = preset
+        controller.prepare(preset.toTimerConfig())
+    }
+
     fun duplicate(preset: Preset) = viewModelScope.launch { repository.duplicate(preset) }
     fun delete(preset: Preset) = viewModelScope.launch { repository.delete(preset) }
     fun move(preset: Preset, delta: Int) = viewModelScope.launch { repository.move(preset.id, delta) }
@@ -110,10 +129,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun messageShown() { _message.value = null }
 
-    fun startTimer() = controller.start()
+    fun startTimer() {
+        prepared?.let(app.lastUsedSettings::saveLastStarted)
+        controller.start()
+    }
     fun pauseTimer() = controller.pause()
     fun resumeTimer() = controller.resume()
     fun stopTimer() = controller.stop()
+    fun undoStopTimer() = controller.undoStop()
+    fun addRound() = controller.addRound()
+    fun removeLastRound() = controller.removeLastRound()
+    fun nextBlock() = controller.nextBlock()
+    fun undoNextBlock() = controller.undoNextBlock()
     fun resetTimer() = controller.reset()
 
     fun back() {

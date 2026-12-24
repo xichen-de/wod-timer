@@ -30,7 +30,8 @@ internal fun transitionCue(previous: TimerSnapshot?, current: TimerSnapshot): Cu
     val workoutJustStarted = previous.status == TimerStatus.IDLE &&
         current.status == TimerStatus.RUNNING
     val phaseChanged = current.phase != previous.phase
-    if (workoutJustStarted || phaseChanged) {
+    val blockChanged = current.blockIndex != previous.blockIndex
+    if (workoutJustStarted || phaseChanged || blockChanged) {
         return when (current.phase) {
             TimerPhase.WORK, TimerPhase.RUNNING -> Cue.WORK
             TimerPhase.REST -> Cue.REST

@@ -2,6 +2,7 @@ package dev.xichen.wodtimer.preset
 
 import android.util.JsonReader
 import android.util.JsonWriter
+import dev.xichen.wodtimer.timer.TimerMode
 import java.io.Reader
 import java.io.Writer
 
@@ -32,6 +33,7 @@ object PresetBackup {
                 json.name("vibrationEnabled").value(clean.vibrationEnabled)
                 json.name("warningEnabled").value(clean.warningEnabled)
                 json.name("forTimeCapEnabled").value(clean.forTimeCapEnabled)
+                if (clean.mode == PresetMode.MIX) json.name("mixBlocks").value(MixCodec.encode(clean.mixBlocks))
                 json.endObject()
             }
             json.endArray()
@@ -82,6 +84,7 @@ object PresetBackup {
         var vibrationEnabled = true
         var warningEnabled = true
         var forTimeCapEnabled = false
+        var mixBlocks = emptyList<TimerMode>()
 
         json.beginObject()
         while (json.hasNext()) {
@@ -99,12 +102,14 @@ object PresetBackup {
                 "vibrationEnabled" -> vibrationEnabled = json.nextBoolean()
                 "warningEnabled" -> warningEnabled = json.nextBoolean()
                 "forTimeCapEnabled" -> forTimeCapEnabled = json.nextBoolean()
+                "mixBlocks" -> mixBlocks = MixCodec.decode(json.nextString())
                 else -> json.skipValue()
             }
         }
         json.endObject()
 
         require(name != null && name.length <= 200) { "A preset has an invalid name." }
+        require(mode != PresetMode.MIX || mixBlocks.isNotEmpty()) { "A MIX preset has no blocks." }
         return Preset(
             name = name,
             mode = requireNotNull(mode) { "A preset is missing its timer mode." },
@@ -118,6 +123,7 @@ object PresetBackup {
             vibrationEnabled = vibrationEnabled,
             warningEnabled = warningEnabled,
             forTimeCapEnabled = forTimeCapEnabled,
+            mixBlocks = mixBlocks,
         ).normalized()
     }
 }
