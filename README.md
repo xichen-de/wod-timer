@@ -23,17 +23,20 @@ WOD Timer is a local Android timer for CrossFit and functional-fitness workouts.
   </tr>
   <tr>
     <td><img src="docs/screenshots/home.png" alt="WOD Timer quick-start screen" width="320"></td>
-    <td><img src="docs/screenshots/active-timer.png" alt="Every-X-Minutes workout in progress" width="320"></td>
+    <td><img src="docs/screenshots/active-timer.png" alt="Interval workout in progress" width="320"></td>
   </tr>
 </table>
 
 ## What it supports
 
 - For Time with an optional time cap, AMRAP, Every X Minutes, and work/rest intervals
+- Tap-to-count rounds with split times for For Time and AMRAP
+- Full-screen phase colors and a clock sized to be read from across the gym
+- Quick +/- setup that remembers the last settings of each mode
 - Reusable presets with backup and restore
 - Sound and vibration cues, with an optional final-seconds warning
 - Pause, resume, reset, and background timing
-- Automatic immersive landscape timer with a larger clock
+- Automatic immersive landscape timer
 - Automatic light and dark themes
 - Fully offline operation with no accounts, ads, analytics, or network permission
 

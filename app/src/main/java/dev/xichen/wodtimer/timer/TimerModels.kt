@@ -5,6 +5,9 @@ sealed interface TimerMode {
     data class Amrap(val durationMillis: Long) : TimerMode
     data class EveryXMinutes(val intervalMillis: Long, val rounds: Int) : TimerMode
     data class Intervals(val workMillis: Long, val restMillis: Long, val rounds: Int) : TimerMode
+    /** Recovery between the other blocks of a [Mix]. */
+    data class Rest(val durationMillis: Long) : TimerMode
+    data class Mix(val blocks: List<TimerMode>) : TimerMode
 }
 
 data class TimerConfig(
@@ -31,20 +34,74 @@ data class TimerSnapshot(
     val preStartRemainingSeconds: Int? = null,
     val intervalRemainingMillis: Long? = null,
     val finishReason: FinishReason? = null,
+    /** Time within the active block at which each manually counted round was completed. */
+    val roundSplitsMillis: List<Long> = emptyList(),
+    /** The running block of a [TimerMode.Mix], or the workout's only mode. */
+    val activeMode: TimerMode = config.mode,
+    val activeElapsedMillis: Long = elapsedMillis,
+    val blockIndex: Int = 0,
+    val canUndoNextBlock: Boolean = false,
+    /** What was done in each block of a finished [TimerMode.Mix]. */
+    val blockResults: List<BlockResult> = emptyList(),
 )
+
+data class BlockResult(val mode: TimerMode, val elapsedMillis: Long, val countedRounds: Int)
+
+/** The parts that run one after another; every mode except [TimerMode.Mix] is a single block. */
+fun TimerMode.blocks(): List<TimerMode> = (this as? TimerMode.Mix)?.blocks ?: listOf(this)
+
+fun TimerSnapshot.isLastBlock(): Boolean = blockIndex == config.mode.blocks().lastIndex
+fun TimerSnapshot.nextBlock(): TimerMode? = config.mode.blocks().getOrNull(blockIndex + 1)
 
 fun TimerMode.title(): String = when (this) {
     is TimerMode.ForTime -> "For Time"
     is TimerMode.Amrap -> "AMRAP"
     is TimerMode.EveryXMinutes -> "Every X Minutes"
     is TimerMode.Intervals -> "Intervals"
+    is TimerMode.Rest -> "Rest"
+    is TimerMode.Mix -> "Mix"
 }
+
+fun TimerMode.summary(): String = when (this) {
+    is TimerMode.ForTime -> capMillis?.let { "For Time · ${formatClock(it)} cap" } ?: "For Time"
+    is TimerMode.Amrap -> "AMRAP ${formatClock(durationMillis)}"
+    is TimerMode.EveryXMinutes ->
+        if (intervalMillis == 60_000L) "EMOM × $rounds" else "Every ${formatClock(intervalMillis)} × $rounds"
+    is TimerMode.Intervals -> "Intervals ${formatClock(workMillis)} / ${formatClock(restMillis)} × $rounds"
+    is TimerMode.Rest -> "Rest ${formatClock(durationMillis)}"
+    is TimerMode.Mix -> "Mix · ${blocks.size} blocks"
+}
+
+fun roundCount(rounds: Int): String = if (rounds == 1) "1 round" else "$rounds rounds"
+
+/** The breakdown of a finished workout: its blocks, or its counted rounds plus the time after the last one. */
+fun TimerSnapshot.resultRows(): List<Pair<String, String>> {
+    if (config.mode is TimerMode.Mix) {
+        return blockResults.filter { it.mode !is TimerMode.Rest }.map { block ->
+            val time = formatElapsed(block.elapsedMillis)
+            block.mode.summary() to if (block.countedRounds > 0) "${roundCount(block.countedRounds)} · $time" else time
+        }
+    }
+    if (roundSplitsMillis.isEmpty()) return emptyList()
+    val rounds = roundDurationsMillis().mapIndexed { index, millis -> "Round ${index + 1}" to formatElapsed(millis) }
+    val rest = elapsedMillis - roundSplitsMillis.last()
+    return if (rest >= 1_000L) rounds + ("After last round" to formatElapsed(rest)) else rounds
+}
+
+/** Modes without a fixed round schedule, where the athlete counts completed rounds by hand. */
+fun TimerMode.countsRoundsManually(): Boolean = this is TimerMode.ForTime || this is TimerMode.Amrap
+
+/** How long each manually counted round took. */
+fun TimerSnapshot.roundDurationsMillis(): List<Long> =
+    roundSplitsMillis.mapIndexed { index, split -> split - (roundSplitsMillis.getOrNull(index - 1) ?: 0L) }
 
 fun TimerMode.totalDurationMillis(): Long? = when (this) {
     is TimerMode.ForTime -> capMillis
     is TimerMode.Amrap -> durationMillis
     is TimerMode.EveryXMinutes -> intervalMillis * rounds
     is TimerMode.Intervals -> (workMillis + restMillis) * rounds - restMillis
+    is TimerMode.Rest -> durationMillis
+    is TimerMode.Mix -> blocks.map { it.totalDurationMillis() ?: return null }.sum()
 }
 
 private fun formatHms(totalSeconds: Long): String {

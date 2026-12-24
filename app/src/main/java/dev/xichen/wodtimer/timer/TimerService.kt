@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import dev.xichen.wodtimer.MainActivity
 import dev.xichen.wodtimer.WodTimerApplication
@@ -21,6 +22,13 @@ import kotlinx.coroutines.launch
 class TimerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observation: Job? = null
+
+    /** Keeps the CPU running so cues stay on time while the screen is off. */
+    private val wakeLock by lazy {
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WodTimer:activeTimer")
+            .apply { setReferenceCounted(false) }
+    }
     private val openApp by lazy {
         // Bring the existing task forward instead of stacking a second MainActivity on top of it.
         val intent = Intent(this, MainActivity::class.java)
@@ -44,6 +52,7 @@ class TimerService : Service() {
                 val key = notificationText(state)
                 if (key != lastKey) {
                     lastKey = key
+                    updateWakeLock(state.status)
                     getSystemService(NotificationManager::class.java)
                         .notify(NOTIFICATION_ID, notification(state))
                 }
@@ -54,7 +63,21 @@ class TimerService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+    override fun onDestroy() {
+        scope.cancel()
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    // The visible time changes every second, so each update renews the short timeout while time is running.
+    private fun updateWakeLock(status: TimerStatus) {
+        if (status == TimerStatus.PREPARING || status == TimerStatus.RUNNING) wakeLock.acquire(WAKE_LOCK_TIMEOUT_MILLIS)
+        else releaseWakeLock()
+    }
+
+    private fun releaseWakeLock() {
+        if (wakeLock.isHeld) wakeLock.release()
+    }
 
     private fun createChannel() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -77,6 +100,7 @@ class TimerService : Service() {
     companion object {
         private const val CHANNEL_ID = "active_timer"
         private const val NOTIFICATION_ID = 42
+        private const val WAKE_LOCK_TIMEOUT_MILLIS = 60_000L
     }
 }
 
@@ -84,7 +108,7 @@ internal fun notificationText(state: TimerSnapshot): String {
     val label = if (state.status == TimerStatus.PAUSED) "PAUSED" else state.phase.name
     val clock = when {
         state.phase == TimerPhase.PREPARING -> formatClock((state.preStartRemainingSeconds ?: 0) * 1_000L)
-        state.config.mode is TimerMode.ForTime -> formatElapsed(state.elapsedMillis)
+        state.activeMode is TimerMode.ForTime -> formatElapsed(state.activeElapsedMillis)
         else -> formatClock(state.intervalRemainingMillis ?: state.remainingMillis ?: state.elapsedMillis)
     }
     return "$label · $clock"

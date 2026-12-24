@@ -9,6 +9,7 @@ import dev.xichen.wodtimer.preset.Preset
 import dev.xichen.wodtimer.preset.PresetBackup
 import dev.xichen.wodtimer.preset.PresetMode
 import dev.xichen.wodtimer.preset.defaultPreset
+import dev.xichen.wodtimer.preset.suggestedName
 import dev.xichen.wodtimer.timer.TimerSnapshot
 import dev.xichen.wodtimer.timer.TimerStatus
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,12 +48,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val message = _message.asStateFlow()
 
     fun configure(mode: PresetMode) {
-        _draft.value = defaultPreset(mode)
+        _draft.value = app.lastUsedSettings.load(mode)
         _screen.value = AppScreen.CONFIGURE
     }
 
     fun edit(preset: Preset) { _draft.value = preset; _screen.value = AppScreen.CONFIGURE }
-    fun updateDraft(transform: (Preset) -> Preset) { _draft.value = transform(_draft.value) }
+    fun updateDraft(transform: (Preset) -> Preset) {
+        val old = _draft.value
+        val new = transform(old)
+        val nameIsSuggested = old.id == 0L && new.name == old.name && old.name == old.suggestedName()
+        _draft.value = if (nameIsSuggested) new.copy(name = new.suggestedName()) else new
+    }
 
     fun save() = viewModelScope.launch {
         repository.save(_draft.value)
@@ -68,6 +74,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun startDraft() {
         val draft = _draft.value
         if (draft.id != 0L) viewModelScope.launch { repository.save(draft) }
+        else app.lastUsedSettings.save(draft)
         controller.prepare(draft.toTimerConfig())
         _screen.value = AppScreen.TIMER
     }
@@ -114,6 +121,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun pauseTimer() = controller.pause()
     fun resumeTimer() = controller.resume()
     fun stopTimer() = controller.stop()
+    fun undoStopTimer() = controller.undoStop()
+    fun addRound() = controller.addRound()
+    fun removeLastRound() = controller.removeLastRound()
+    fun nextBlock() = controller.nextBlock()
+    fun undoNextBlock() = controller.undoNextBlock()
     fun resetTimer() = controller.reset()
 
     fun back() {
