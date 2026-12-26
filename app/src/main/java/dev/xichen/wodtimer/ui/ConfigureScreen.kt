@@ -173,7 +173,7 @@ fun ConfigureScreen(viewModel: AppViewModel, onStart: () -> Unit) {
                 }
                 Text(
                     preset.mixMode().totalDurationMillis()?.let { "Total time ${formatClock(it)}" }
-                        ?: "Total time is open: a For Time block without a cap runs until you tap Next block.",
+                        ?: "Total time is open: sets and For Time without a cap run until you tap.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -301,7 +301,7 @@ private fun MixBlockCard(
                     Modifier.padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    NoteFields(block.note, block.mode.hasRoundSchedule()) { onChange(block.copy(note = it)) }
+                    NoteFields(block.note, block.mode.hasRoundSchedule(), if (block.mode is TimerMode.Sets) "sets" else "rounds") { onChange(block.copy(note = it)) }
                     BlockSettings(block.mode) { onChange(block.copy(mode = it)) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         IconButton({ onMove(-1) }, enabled = canMoveUp) { Icon(Icons.Default.KeyboardArrowUp, "Move block up") }
@@ -317,7 +317,7 @@ private fun MixBlockCard(
 
 /** What to do in a block. Where rounds are scheduled, several texts can take turns, as in an alternating EMOM. */
 @Composable
-private fun NoteFields(note: BlockNote, alternates: Boolean, onChange: (BlockNote) -> Unit) {
+private fun NoteFields(note: BlockNote, alternates: Boolean, unit: String = "rounds", onChange: (BlockNote) -> Unit) {
     val texts = if (alternates) note.ifEmpty { listOf("") } else listOf(note.joinToString("\n"))
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         texts.forEachIndexed { index, text ->
@@ -330,7 +330,7 @@ private fun NoteFields(note: BlockNote, alternates: Boolean, onChange: (BlockNot
                     onChange(texts.toMutableList().apply { set(index, value) })
                 },
                 label = {
-                    Text(if (texts.size == 1) "What to do" else "Rounds ${index + 1}, ${index + 1 + texts.size}, …")
+                    Text(if (texts.size == 1) "What to do" else "${unit.replaceFirstChar(Char::uppercase)} ${index + 1}, ${index + 1 + texts.size}, …")
                 },
                 maxLines = 4,
                 shape = MaterialTheme.shapes.medium,
@@ -339,7 +339,7 @@ private fun NoteFields(note: BlockNote, alternates: Boolean, onChange: (BlockNot
         }
         if (alternates) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (texts.size < MAX_NOTE_ROUNDS) TextButton(onClick = { onChange(texts + "") }) { Text("Alternate rounds") }
+                if (texts.size < MAX_NOTE_ROUNDS) TextButton(onClick = { onChange(texts + "") }) { Text("Alternate $unit") }
                 if (texts.size > 1) TextButton(onClick = { onChange(texts.dropLast(1)) }) { Text("Remove last") }
             }
         }
@@ -365,6 +365,10 @@ private fun BlockSettings(block: TimerMode, onChange: (TimerMode) -> Unit) {
             DurationStepper("Work", block.workMillis, 5 * SECOND, SECOND, HOUR) { onChange(block.copy(workMillis = it)) }
             DurationStepper("Rest", block.restMillis, 5 * SECOND, 0L, HOUR) { onChange(block.copy(restMillis = it)) }
             CountStepper("Rounds", block.rounds, 1, 1, 999) { onChange(block.copy(rounds = it)) }
+        }
+        is TimerMode.Sets -> {
+            DurationStepper("Rest", block.restMillis, 15 * SECOND, 0L, HOUR) { onChange(block.copy(restMillis = it)) }
+            CountStepper("Sets", block.sets, 1, 1, 999) { onChange(block.copy(sets = it)) }
         }
         is TimerMode.Rest ->
             DurationStepper("Duration", block.durationMillis, 15 * SECOND, SECOND, HOUR) { onChange(TimerMode.Rest(it)) }
@@ -546,4 +550,5 @@ private val NEW_BLOCKS = listOf(
     "EMOM" to TimerMode.EveryXMinutes(MINUTE, 5),
     "Intervals" to TimerMode.Intervals(20 * SECOND, 10 * SECOND, 8),
     "For Time" to TimerMode.ForTime(),
+    "Sets" to TimerMode.Sets(90 * SECOND, 4),
 )

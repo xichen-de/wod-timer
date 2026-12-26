@@ -14,6 +14,7 @@ internal object MixCodec {
             is TimerMode.Amrap -> "AMRAP:${block.durationMillis}"
             is TimerMode.EveryXMinutes -> "EVERY:${block.intervalMillis}:${block.rounds}"
             is TimerMode.Intervals -> "INTERVALS:${block.workMillis}:${block.restMillis}:${block.rounds}"
+            is TimerMode.Sets -> "SETS:${block.restMillis}:${block.sets}"
             is TimerMode.Rest -> "REST:${block.durationMillis}"
             is TimerMode.Mix -> throw IllegalArgumentException("A MIX cannot contain another MIX.")
         }
@@ -36,6 +37,7 @@ internal object MixCodec {
             "AMRAP" -> TimerMode.Amrap(number(1, 1_000L..DAY))
             "EVERY" -> TimerMode.EveryXMinutes(number(1, 1_000L..HOUR), rounds(2))
             "INTERVALS" -> TimerMode.Intervals(number(1, 1_000L..HOUR), number(2, 0L..HOUR), rounds(3))
+            "SETS" -> TimerMode.Sets(number(1, 0L..HOUR), rounds(2))
             "REST" -> TimerMode.Rest(number(1, 1_000L..HOUR))
             else -> throw IllegalArgumentException("A MIX contains an unknown block.")
         }

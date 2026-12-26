@@ -109,6 +109,8 @@ internal fun notificationText(state: TimerSnapshot): String {
     val label = if (state.status == TimerStatus.PAUSED) "PAUSED" else state.phase.name
     val clock = when {
         state.phase == TimerPhase.PREPARING -> formatClock((state.preStartRemainingSeconds ?: 0) * 1_000L)
+        // Must change every second during a set as well, because that is what keeps the wake lock alive.
+        state.setElapsedMillis != null -> formatElapsed(state.setElapsedMillis)
         state.activeMode is TimerMode.ForTime -> formatElapsed(state.activeElapsedMillis)
         else -> formatClock(state.intervalRemainingMillis ?: state.remainingMillis ?: state.elapsedMillis)
     }

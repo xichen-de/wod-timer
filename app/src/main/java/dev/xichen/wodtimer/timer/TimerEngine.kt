@@ -20,8 +20,11 @@ class TimerEngine(
     /** Workout time at which the athlete ended a block by hand, by block index. */
     private var manualBlockEnds = emptyMap<Int, Long>()
 
-    /** Workout time of every counted round, across all blocks. */
+    /** Workout time of every counted round and completed set, across all blocks. */
     private var roundSplitsMillis = emptyList<Long>()
+
+    /** Workout time at which the athlete cut a rest between two sets short. */
+    private var skippedRestsMillis = emptyList<Long>()
 
     fun start(nowMillis: Long) {
         if (status != TimerStatus.IDLE && status != TimerStatus.FINISHED) return
@@ -31,6 +34,7 @@ class TimerEngine(
         stoppedElapsedMillis = null
         finishReason = null
         roundSplitsMillis = emptyList()
+        skippedRestsMillis = emptyList()
         manualBlockEnds = emptyMap()
         status = if (config.preStartSeconds > 0) TimerStatus.PREPARING else TimerStatus.RUNNING
     }
@@ -65,6 +69,8 @@ class TimerEngine(
         if (status != TimerStatus.FINISHED) return
         status = statusBeforeStop ?: return
         statusBeforeStop = null
+        // The last set ended the workout, so continuing means that this set is not done yet.
+        if (blocks.last() is TimerMode.Sets) stoppedElapsedMillis?.let(::forgetSetsFrom)
         stoppedElapsedMillis = null
         finishReason = null
         refreshStatus(nowMillis)
@@ -79,6 +85,7 @@ class TimerEngine(
         stoppedElapsedMillis = null
         finishReason = null
         roundSplitsMillis = emptyList()
+        skippedRestsMillis = emptyList()
         manualBlockEnds = emptyMap()
     }
 
@@ -96,7 +103,36 @@ class TimerEngine(
     fun removeLastRound(nowMillis: Long) {
         if (status != TimerStatus.RUNNING && status != TimerStatus.PAUSED) return
         val block = blockAt(workoutElapsed(nowMillis))
-        if ((roundSplitsMillis.lastOrNull() ?: return) > block.startMillis) roundSplitsMillis = roundSplitsMillis.dropLast(1)
+        if ((roundSplitsMillis.lastOrNull() ?: return) > block.startMillis) forgetSetsFrom(roundSplitsMillis.last())
+    }
+
+    /** Ends the current set, which starts the rest, or the next block after the last set. */
+    fun completeSet(nowMillis: Long) {
+        refreshStatus(nowMillis)
+        if (status != TimerStatus.RUNNING) return
+        val elapsed = workoutElapsed(nowMillis)
+        val block = blockAt(elapsed)
+        val mode = blocks[block.index] as? TimerMode.Sets ?: return
+        val set = setAt(mode, block.startMillis, elapsed)
+        // A bouncing or double tap must not complete the set that has only just begun.
+        if (set.resting || elapsed - set.startMillis < MIN_SET_MILLIS) return
+        roundSplitsMillis = roundSplitsMillis + elapsed
+        if (set.number == mode.sets) nextBlock(nowMillis)
+    }
+
+    /** Starts the next set before the rest is over. */
+    fun skipRest(nowMillis: Long) {
+        refreshStatus(nowMillis)
+        if (status != TimerStatus.RUNNING) return
+        val elapsed = workoutElapsed(nowMillis)
+        val block = blockAt(elapsed)
+        val mode = blocks[block.index] as? TimerMode.Sets ?: return
+        if (setAt(mode, block.startMillis, elapsed).resting) skippedRestsMillis = skippedRestsMillis + elapsed
+    }
+
+    private fun forgetSetsFrom(elapsedMillis: Long) {
+        roundSplitsMillis = roundSplitsMillis.filter { it < elapsedMillis }
+        skippedRestsMillis = skippedRestsMillis.filter { it < elapsedMillis }
     }
 
     /** Ends the running block now, or the whole workout if it was the last one. */
@@ -114,7 +150,10 @@ class TimerEngine(
         if (status != TimerStatus.RUNNING && status != TimerStatus.PAUSED) return
         val elapsed = workoutElapsed(nowMillis)
         val block = blockAt(elapsed)
-        if (canUndoNextBlock(block, elapsed)) manualBlockEnds = manualBlockEnds - (block.index - 1)
+        if (!canUndoNextBlock(block, elapsed)) return
+        manualBlockEnds = manualBlockEnds - (block.index - 1)
+        // The last set may have ended the block, and then it is not done yet.
+        if (blocks[block.index - 1] is TimerMode.Sets) forgetSetsFrom(block.startMillis)
     }
 
     fun snapshot(nowMillis: Long): TimerSnapshot {
@@ -185,13 +224,25 @@ class TimerEngine(
     private fun canUndoNextBlock(block: BlockPosition, elapsedMillis: Long): Boolean =
         block.index - 1 in manualBlockEnds && elapsedMillis - block.startMillis < UNDO_BLOCK_MILLIS
 
+    /** A set of [TimerMode.Sets], which began at [startMillis], or the rest after it, which ends at [startMillis]. */
+    private data class SetPosition(val number: Int, val startMillis: Long, val resting: Boolean)
+
+    private fun setAt(mode: TimerMode.Sets, blockStartMillis: Long, elapsedMillis: Long): SetPosition {
+        val completed = roundSplitsMillis.filter { it > blockStartMillis }
+        val last = completed.lastOrNull() ?: return SetPosition(1, blockStartMillis, false)
+        val restEnd = skippedRestsMillis.firstOrNull { it >= last } ?: (last + mode.restMillis)
+        // After the last set there is no rest.
+        val resting = elapsedMillis < restEnd && completed.size < mode.sets
+        return SetPosition(if (resting) completed.size else minOf(completed.size + 1, mode.sets), restEnd, resting)
+    }
+
     private fun idleSnapshot(): TimerSnapshot {
         val mode = blocks.first()
         return TimerSnapshot(
             config = config,
             status = TimerStatus.IDLE,
             phase = when (mode) {
-                is TimerMode.Intervals -> TimerPhase.WORK
+                is TimerMode.Intervals, is TimerMode.Sets -> TimerPhase.WORK
                 is TimerMode.Rest -> TimerPhase.REST
                 else -> TimerPhase.RUNNING
             },
@@ -205,6 +256,7 @@ class TimerEngine(
                 else -> null
             },
             activeMode = mode,
+            setElapsedMillis = if (mode is TimerMode.Sets) 0L else null,
         )
     }
 
@@ -213,7 +265,7 @@ class TimerEngine(
         val finished = status == TimerStatus.FINISHED
         val block = blockAt(elapsed)
         val mode = blocks[block.index]
-        return blockSnapshot(mode, elapsed - block.startMillis, status, finished).copy(
+        return blockSnapshot(mode, block.startMillis, elapsed - block.startMillis, status, finished).copy(
             elapsedMillis = elapsed,
             activeMode = mode,
             activeElapsedMillis = elapsed - block.startMillis,
@@ -235,6 +287,7 @@ class TimerEngine(
     /** The view of a single block, with times relative to its start. */
     private fun blockSnapshot(
         mode: TimerMode,
+        startMillis: Long,
         elapsed: Long,
         currentStatus: TimerStatus,
         finished: Boolean,
@@ -253,6 +306,18 @@ class TimerEngine(
             )
         }
         is TimerMode.Intervals -> intervalSnapshot(mode, elapsed, currentStatus, finished)
+        is TimerMode.Sets -> {
+            val set = setAt(mode, startMillis, startMillis + elapsed)
+            val sinceStart = startMillis + elapsed - set.startMillis
+            TimerSnapshot(
+                config, currentStatus,
+                if (finished) TimerPhase.FINISHED else if (set.resting) TimerPhase.REST else TimerPhase.WORK,
+                elapsed, null, set.number, mode.sets,
+                intervalRemainingMillis = if (set.resting && !finished) -sinceStart else null,
+                finishReason = finishReason,
+                setElapsedMillis = if (set.resting || finished) null else sinceStart,
+            )
+        }
         is TimerMode.Mix -> error("A MIX cannot contain another MIX.")
     }
 
@@ -296,11 +361,13 @@ class TimerEngine(
     private fun TimerMode.scheduledRounds(): Int? = when (this) {
         is TimerMode.EveryXMinutes -> rounds
         is TimerMode.Intervals -> rounds
+        is TimerMode.Sets -> sets
         else -> null
     }
 
     private companion object {
         const val MIN_ROUND_MILLIS = 1_000L
+        const val MIN_SET_MILLIS = 3_000L
         const val UNDO_BLOCK_MILLIS = 10_000L
     }
 }

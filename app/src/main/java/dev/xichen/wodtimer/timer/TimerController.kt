@@ -54,7 +54,15 @@ class TimerController(
     fun pause() { engine?.pause(now()); publish() }
     fun resume() { engine?.resume(now()); publish(); startTicker() }
     fun addRound() { engine?.addRound(now()); publish() }
-    fun removeLastRound() { engine?.removeLastRound(now()); publish() }
+    fun completeSet() { engine?.completeSet(now()); publish() }
+    fun skipRest() { engine?.skipRest(now()); publish() }
+
+    fun removeLastRound() {
+        engine?.removeLastRound(now())
+        // Returning from the rest to an unfinished set is a correction, not a new set.
+        previous = null
+        publish()
+    }
 
     fun nextBlock() {
         val finishing = _state.value?.isLastBlock() == true
