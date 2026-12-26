@@ -8,7 +8,7 @@ import org.junit.Test
 class MixCodecTest {
     private val blocks = listOf(
         TimerMode.ForTime(), TimerMode.ForTime(600_000), TimerMode.Amrap(300_000), TimerMode.Rest(60_000),
-        TimerMode.EveryXMinutes(90_000, 5), TimerMode.Intervals(20_000, 0, 8),
+        TimerMode.EveryXMinutes(90_000, 5), TimerMode.Intervals(20_000, 0, 8), TimerMode.Sets(90_000, 4),
     )
 
     @Test fun `blocks survive a round trip`() {
@@ -16,8 +16,12 @@ class MixCodecTest {
         assertEquals(emptyList<TimerMode>(), MixCodec.decode(""))
     }
 
+    @Test fun `the written form stays readable by files and databases of earlier versions`() {
+        assertEquals(blocks, MixCodec.decode("FOR_TIME,FOR_TIME:600000,AMRAP:300000,REST:60000,EVERY:90000:5,INTERVALS:20000:0:8,SETS:90000:4"))
+    }
+
     @Test fun `invalid blocks are rejected and extreme values limited`() {
-        listOf("SWIM:1", "AMRAP", "AMRAP:x", "EVERY:60000").forEach {
+        listOf("SWIM:1", "AMRAP", "AMRAP:x", "EVERY:60000", "SETS:90000").forEach {
             assertThrows(it, IllegalArgumentException::class.java) { MixCodec.decode(it) }
         }
         assertEquals(listOf(TimerMode.EveryXMinutes(1_000, 999)), MixCodec.decode("EVERY:0:5000"))

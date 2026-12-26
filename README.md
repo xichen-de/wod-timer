@@ -30,6 +30,7 @@
 ## Features
 
 - For Time, AMRAP, EMOM and intervals, or a mix of them in one workout
+- Strength sets at your own pace: tap when a set is done, and the rest starts by itself
 - Your exercises on screen, with a clock you can read from across the gym
 - Colors, sounds and vibration that tell you when to work and when to rest
 - Saved workouts, and one tap to repeat the last one

@@ -1,5 +1,6 @@
 package dev.xichen.wodtimer.ui
 
+import android.os.SystemClock
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -55,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -93,7 +95,9 @@ import dev.xichen.wodtimer.timer.formatClock
 import dev.xichen.wodtimer.timer.formatElapsed
 import dev.xichen.wodtimer.timer.isLastBlock
 import dev.xichen.wodtimer.timer.nextBlock
+import dev.xichen.wodtimer.timer.nextBlockSummary
 import dev.xichen.wodtimer.timer.noteLines
+import dev.xichen.wodtimer.timer.restsBetweenRounds
 import dev.xichen.wodtimer.timer.resultRows
 import dev.xichen.wodtimer.timer.roundCount
 import dev.xichen.wodtimer.timer.roundDurationsMillis
@@ -113,6 +117,15 @@ fun ActiveTimerScreen(viewModel: AppViewModel, onStart: () -> Unit) {
     val canLeave = timer.status == TimerStatus.IDLE || timer.status == TimerStatus.FINISHED
     val forTime = timer.activeMode is TimerMode.ForTime
     val mix = timer.config.mode is TimerMode.Mix
+    val sets = timer.activeMode is TimerMode.Sets
+    val restsBetweenSets = sets && timer.restsBetweenRounds()
+
+    // These taps put other buttons under the finger, which the second half of a double tap must not press.
+    var lastSetTap by remember { mutableLongStateOf(0L) }
+    fun settingTap(onClick: () -> Unit) = { lastSetTap = SystemClock.elapsedRealtime(); onClick() }
+    fun TimerAction.guarded() = copy(onClick = {
+        if (SystemClock.elapsedRealtime() - lastSetTap >= SET_TAP_GUARD_MILLIS) onClick()
+    })
 
     // The whole screen carries the phase color, so the phase is readable from across the gym.
     val background by animateColorAsState(timer.phaseBackground(), tween(250), label = "phase background")
@@ -124,6 +137,9 @@ fun ActiveTimerScreen(viewModel: AppViewModel, onStart: () -> Unit) {
     val finishesOnTap = forTime && timer.isLastBlock()
     val pause = TimerAction("Pause", Icons.Default.Pause, onClick = viewModel::pauseTimer)
     val next = TimerAction("Next block", Icons.Default.SkipNext, onClick = viewModel::nextBlock)
+    val completeSet = settingTap(viewModel::completeSet)
+    val setDone = TimerAction("Set done", Icons.Default.Check, onClick = completeSet)
+    val skipRest = TimerAction("Skip rest", onClick = settingTap(viewModel::skipRest))
     val endEarly = TimerAction("End early") { confirmStop = true }
     val finish = TimerAction("Finish", Icons.Default.Check, onClick = viewModel::stopTimer)
     val reset = TimerAction("Reset") {
@@ -132,7 +148,7 @@ fun ActiveTimerScreen(viewModel: AppViewModel, onStart: () -> Unit) {
     val primary = when (timer.status) {
         TimerStatus.IDLE -> TimerAction("Start", Icons.Default.PlayArrow, onClick = onStart)
         TimerStatus.PREPARING -> pause
-        TimerStatus.RUNNING -> if (finishesOnTap) finish else if (forTime) next else pause
+        TimerStatus.RUNNING -> if (sets) { if (restsBetweenSets) pause else setDone } else if (finishesOnTap) finish else if (forTime) next else pause
         TimerStatus.PAUSED -> TimerAction("Resume", Icons.Default.PlayArrow, onClick = viewModel::resumeTimer)
         TimerStatus.FINISHED -> TimerAction("Done", Icons.Default.Check, onClick = viewModel::back)
     }
@@ -140,24 +156,26 @@ fun ActiveTimerScreen(viewModel: AppViewModel, onStart: () -> Unit) {
         TimerStatus.IDLE -> emptyList()
         TimerStatus.PREPARING -> if (forTime) listOf(reset) else listOf(endEarly, reset)
         TimerStatus.RUNNING -> listOf(
-            if (forTime) pause else if (mix && !timer.isLastBlock()) next else endEarly,
+            if (restsBetweenSets) skipRest else if (forTime || sets) pause else if (mix && !timer.isLastBlock()) next else endEarly,
             when {
                 timer.canUndoNextBlock -> TimerAction("Undo next", onClick = viewModel::undoNextBlock)
+                sets && !timer.isLastBlock() -> next.copy(onClick = settingTap(viewModel::nextBlock))
                 mix && !timer.isLastBlock() -> endEarly
+                sets -> endEarly
                 else -> reset
             },
         )
         TimerStatus.PAUSED -> listOf(if (finishesOnTap) finish else endEarly, reset)
         // For Time finishes on a single tap to capture the exact time, so an accidental tap must be reversible.
         TimerStatus.FINISHED ->
-            if (forTime && timer.finishReason == FinishReason.COMPLETED) {
+            if ((forTime || sets) && timer.finishReason == FinishReason.COMPLETED) {
                 listOf(TimerAction("Keep going", onClick = viewModel::undoStopTimer))
             } else emptyList()
     }
     val controls: @Composable (Boolean) -> Unit = { compact ->
         TimerControls(
-            primary = primary,
-            secondary = secondary,
+            primary = if (primary.onClick === completeSet) primary else primary.guarded(),
+            secondary = secondary.map { it.guarded() },
             compact = compact,
             content = content,
             buttonColors = if (onColor) ButtonDefaults.buttonColors(Color.White, background)
@@ -169,13 +187,19 @@ fun ActiveTimerScreen(viewModel: AppViewModel, onStart: () -> Unit) {
         viewModel.addRound()
     }.takeIf { timer.status == TimerStatus.RUNNING && timer.activeMode.countsRoundsManually() }
 
+    // A set ends with a tap anywhere, but a rest only with its button.
+    val onSetDone = completeSet.takeIf { sets && timer.status == TimerStatus.RUNNING && !restsBetweenSets }
+
     Surface(Modifier.fillMaxSize(), color = background, contentColor = content) {
         if (timer.status != TimerStatus.IDLE) TimeLevel(timer.remainingFraction(), level)
         if (landscape) {
-            LandscapeTimer(timer, canLeave, viewModel::back, onCountRound, viewModel::removeLastRound) { controls(true) }
+            LandscapeTimer(timer, canLeave, viewModel::back, onCountRound, onSetDone, viewModel::removeLastRound) { controls(true) }
         } else {
+            val tapModifier = if (onSetDone == null) Modifier else {
+                Modifier.clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Set done", onClick = onSetDone)
+            }
             Column(
-                Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp, vertical = 14.dp),
+                Modifier.fillMaxSize().then(tapModifier).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
                 TimerHeader(timer, canLeave, viewModel::back, viewModel::removeLastRound)
                 ClockArea(timer, onCountRound, Modifier.weight(1f).fillMaxWidth())
@@ -244,12 +268,14 @@ private fun LandscapeTimer(
     canLeave: Boolean,
     onBack: () -> Unit,
     onCountRound: (() -> Unit)?,
+    onSetDone: (() -> Unit)?,
     onRemoveRound: () -> Unit,
     controls: @Composable () -> Unit,
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
-    // Where a tap counts a round it cannot also reveal hidden controls, so those modes keep them visible.
+    // Where a tap counts a round or ends a set it cannot also reveal hidden controls, so those modes keep them visible.
     val controlsAlwaysVisible = timer.activeMode.countsRoundsManually() ||
+        timer.activeMode is TimerMode.Sets ||
         timer.status == TimerStatus.IDLE ||
         timer.status == TimerStatus.PAUSED ||
         timer.status == TimerStatus.FINISHED
@@ -263,7 +289,9 @@ private fun LandscapeTimer(
     Row(
         Modifier
             .fillMaxSize()
-            .clickable(interactionSource = interactionSource, indication = null) { controlsVisible = true }
+            .clickable(interactionSource = interactionSource, indication = null) {
+                if (onSetDone != null) onSetDone() else controlsVisible = true
+            }
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(14.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -338,7 +366,8 @@ private fun ClockArea(timer: TimerSnapshot, onCountRound: (() -> Unit)?, modifie
     val note = timer.currentNote().takeUnless { showPlan }
     val upcoming = timer.upcomingNote().takeUnless { showPlan }
     val nextBlock = timer.nextBlock().takeUnless { showPlan || timer.status == TimerStatus.FINISHED }
-    val restsBetweenRounds = upcoming != null && timer.activeMode is TimerMode.Intervals
+    val restsBetweenRounds = upcoming != null && timer.restsBetweenRounds()
+    val sets = timer.activeMode is TimerMode.Sets
     val tapModifier = if (onCountRound == null) Modifier else {
         Modifier.clip(MaterialTheme.shapes.extraLarge).clickable(onClickLabel = "Count a round", onClick = onCountRound)
     }
@@ -369,12 +398,13 @@ private fun ClockArea(timer: TimerSnapshot, onCountRound: (() -> Unit)?, modifie
         if (!compact) RoundInfo(timer, Modifier.padding(top = 20.dp))
         if (nextBlock != null) {
             val blockNote = upcoming.takeUnless { restsBetweenRounds }
-            val summary = "Next: ${nextBlock.summary()}"
+            // The note above already announces the next set, so this must clearly mean the block after it.
+            val summary = if (sets) "Next block: ${timer.nextBlockSummary()}" else "Next: ${nextBlock.summary()}"
             Text(
                 if (compact && blockNote != null) "$summary · ${noteLines(blockNote).joinToString(" + ")}" else summary,
                 style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
-                maxLines = if (compact) 1 else Int.MAX_VALUE,
+                maxLines = if (compact) 1 else if (sets) 2 else Int.MAX_VALUE,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = if (compact) 0.dp else 16.dp),
             )
@@ -497,12 +527,15 @@ private fun RoundInfo(timer: TimerSnapshot, modifier: Modifier = Modifier, compa
     val countsRounds = timer.activeMode.countsRoundsManually()
     val currentRound = timer.currentRound
     val headline = when {
+        timer.activeMode is TimerMode.Sets ->
+            if (timer.restsBetweenRounds()) "$currentRound of ${timer.totalRounds} sets done"
+            else "Set $currentRound of ${timer.totalRounds}"
         currentRound != null -> "Round $currentRound of ${timer.totalRounds}"
         !countsRounds -> null
         counted == 0 && timer.status == TimerStatus.RUNNING -> "Tap to count a round"
         else -> roundCount(counted)
     }
-    val lastRound = timer.roundDurationsMillis().lastOrNull()?.let { "Last one ${formatElapsed(it)}" }
+    val lastRound = timer.roundDurationsMillis().lastOrNull()?.takeIf { countsRounds }?.let { "Last one ${formatElapsed(it)}" }
     val total = "Total ${formatElapsed(timer.elapsedMillis)}".takeIf { timer.showsTotal() }
     val details = listOfNotNull(lastRound, total).joinToString("   ")
     if (compact) {
@@ -540,11 +573,13 @@ private fun RoundDots(filled: Int, total: Int) {
 
 @Composable
 private fun RemoveRoundButton(onClick: () -> Unit, modifier: Modifier) {
-    IconButton(onClick, modifier) { Icon(Icons.AutoMirrored.Filled.Undo, "Remove last round") }
+    IconButton(onClick, modifier) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo last round or set") }
 }
 
 @Composable
 private fun mutedContentColor(): Color = LocalContentColor.current.copy(alpha = .85f)
+
+private const val SET_TAP_GUARD_MILLIS = 1_000L
 
 private data class TimerAction(
     val label: String,
@@ -613,7 +648,7 @@ private fun TimerSnapshot.phaseBackground(): Color = when (status) {
 }
 
 private fun TimerSnapshot.canRemoveRound(): Boolean =
-    activeMode.countsRoundsManually() && roundSplitsMillis.isNotEmpty() && status != TimerStatus.FINISHED
+    (activeMode.countsRoundsManually() || activeMode is TimerMode.Sets) && roundSplitsMillis.isNotEmpty() && status != TimerStatus.FINISHED
 
 private fun TimerSnapshot.isFinishedMix(): Boolean = blockResults.isNotEmpty()
 
@@ -624,6 +659,7 @@ private fun TimerSnapshot.displayTime(): String = when {
     phase == TimerPhase.PREPARING -> preStartRemainingSeconds?.toString() ?: "3"
     isFinishedMix() -> formatElapsed(elapsedMillis)
     activeMode is TimerMode.ForTime -> formatElapsed(activeElapsedMillis)
+    setElapsedMillis != null -> formatElapsed(setElapsedMillis)
     intervalRemainingMillis != null -> formatClock(intervalRemainingMillis)
     else -> formatClock(remainingMillis ?: 0L)
 }
@@ -655,6 +691,7 @@ private fun TimerSnapshot.remainingFraction(): Float {
         is TimerMode.Amrap -> remainingMillis to mode.durationMillis
         is TimerMode.EveryXMinutes -> intervalRemainingMillis to mode.intervalMillis
         is TimerMode.Intervals -> intervalRemainingMillis to if (phase == TimerPhase.REST) mode.restMillis else mode.workMillis
+        is TimerMode.Sets -> intervalRemainingMillis to mode.restMillis
         is TimerMode.Rest -> remainingMillis to mode.durationMillis
         is TimerMode.Mix -> null to null
     }

@@ -5,6 +5,8 @@ sealed interface TimerMode {
     data class Amrap(val durationMillis: Long) : TimerMode
     data class EveryXMinutes(val intervalMillis: Long, val rounds: Int) : TimerMode
     data class Intervals(val workMillis: Long, val restMillis: Long, val rounds: Int) : TimerMode
+    /** Each set takes as long as it needs; the athlete ends it, which starts the rest. Only used within a [Mix]. */
+    data class Sets(val restMillis: Long, val sets: Int) : TimerMode
     /** Recovery between the other blocks of a [Mix]. */
     data class Rest(val durationMillis: Long) : TimerMode
     data class Mix(val blocks: List<TimerMode>) : TimerMode
@@ -45,6 +47,8 @@ data class TimerSnapshot(
     val activeMode: TimerMode = config.mode,
     val activeElapsedMillis: Long = elapsedMillis,
     val blockIndex: Int = 0,
+    /** Time since the current set of [TimerMode.Sets] began; null while resting and in other modes. */
+    val setElapsedMillis: Long? = null,
     val canUndoNextBlock: Boolean = false,
     /** What was done in each block of a finished [TimerMode.Mix]. */
     val blockResults: List<BlockResult> = emptyList(),
@@ -65,7 +69,8 @@ fun noteLines(note: String): List<String> =
 /** The whole note in one line, for lists. */
 fun BlockNote.summary(): String = filter(String::isNotBlank).joinToString(" / ") { noteLines(it).joinToString(" + ") }
 
-fun TimerMode.hasRoundSchedule(): Boolean = this is TimerMode.EveryXMinutes || this is TimerMode.Intervals
+fun TimerMode.hasRoundSchedule(): Boolean = 
+    this is TimerMode.EveryXMinutes || this is TimerMode.Intervals || this is TimerMode.Sets
 
 private fun TimerConfig.noteFor(blockIndex: Int, round: Int): String? {
     val note = notes.getOrNull(blockIndex)?.takeIf { it.isNotEmpty() } ?: return null
@@ -73,7 +78,13 @@ private fun TimerConfig.noteFor(blockIndex: Int, round: Int): String? {
     return (if (scheduled) note[(round - 1) % note.size] else note.joinToString("\n")).ifBlank { null }
 }
 
-private fun TimerSnapshot.restsBetweenRounds(): Boolean = activeMode is TimerMode.Intervals && phase == TimerPhase.REST
+fun TimerSnapshot.restsBetweenRounds(): Boolean =
+    (activeMode is TimerMode.Intervals || activeMode is TimerMode.Sets) && phase == TimerPhase.REST
+
+/** The first set is never overdue, because it includes waiting for the equipment. */
+fun TimerSnapshot.isSetOverdue(): Boolean = (currentRound ?: 1) > 1 && (setElapsedMillis ?: 0L) >= SET_REMINDER_MILLIS
+
+private const val SET_REMINDER_MILLIS = 2 * 60_000L
 
 /** What to do right now; there is nothing to do while resting between two rounds. */
 fun TimerSnapshot.currentNote(): String? =
@@ -87,11 +98,16 @@ fun TimerSnapshot.upcomingNote(): String? = when {
     else -> null
 }
 
+/** The next block by what to do in it, or by its settings without a note. */
+fun TimerSnapshot.nextBlockSummary(): String? =
+    nextBlock()?.let { block -> config.noteFor(blockIndex + 1, 1)?.let { listOf(it).summary() } ?: block.summary() }
+
 fun TimerMode.title(): String = when (this) {
     is TimerMode.ForTime -> "For Time"
     is TimerMode.Amrap -> "AMRAP"
     is TimerMode.EveryXMinutes -> "Every X Minutes"
     is TimerMode.Intervals -> "Intervals"
+    is TimerMode.Sets -> "Sets"
     is TimerMode.Rest -> "Rest"
     is TimerMode.Mix -> "Mix"
 }
@@ -102,16 +118,24 @@ fun TimerMode.summary(): String = when (this) {
     is TimerMode.EveryXMinutes ->
         if (intervalMillis == 60_000L) "EMOM × $rounds" else "Every ${formatClock(intervalMillis)} × $rounds"
     is TimerMode.Intervals -> "Intervals ${formatClock(workMillis)} / ${formatClock(restMillis)} × $rounds"
+    is TimerMode.Sets -> "${setCount(sets)} · Rest ${formatClock(restMillis)}"
     is TimerMode.Rest -> "Rest ${formatClock(durationMillis)}"
     is TimerMode.Mix -> "Mix · ${blocks.size} blocks"
 }
 
 fun roundCount(rounds: Int): String = if (rounds == 1) "1 round" else "$rounds rounds"
 
+fun setCount(sets: Int): String = if (sets == 1) "1 set" else "$sets sets"
+
 /** The breakdown of a finished workout: its blocks, or its counted rounds plus the time after the last one. */
 fun TimerSnapshot.resultRows(): List<Pair<String, String>> {
     if (config.mode is TimerMode.Mix) {
-        return blockResults.filter { it.mode !is TimerMode.Rest }.map { block ->
+        return blockResults.withIndex().filter { it.value.mode !is TimerMode.Rest }.map { (index, block) ->
+            // The time of a set includes waiting for the equipment, so only the number of sets says something.
+            if (block.mode is TimerMode.Sets) {
+                val exercise = config.notes.getOrNull(index)?.firstNotNullOfOrNull { noteLines(it).firstOrNull() }
+                return@map (exercise ?: block.mode.title()) to "${block.countedRounds} of ${setCount(block.mode.sets)}"
+            }
             val time = formatElapsed(block.elapsedMillis)
             block.mode.summary() to if (block.countedRounds > 0) "${roundCount(block.countedRounds)} · $time" else time
         }
@@ -134,6 +158,7 @@ fun TimerMode.totalDurationMillis(): Long? = when (this) {
     is TimerMode.Amrap -> durationMillis
     is TimerMode.EveryXMinutes -> intervalMillis * rounds
     is TimerMode.Intervals -> (workMillis + restMillis) * rounds - restMillis
+    is TimerMode.Sets -> null
     is TimerMode.Rest -> durationMillis
     is TimerMode.Mix -> blocks.map { it.totalDurationMillis() ?: return null }.sum()
 }

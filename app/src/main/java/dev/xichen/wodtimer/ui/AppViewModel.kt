@@ -139,6 +139,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun undoStopTimer() = controller.undoStop()
     fun addRound() = controller.addRound()
     fun removeLastRound() = controller.removeLastRound()
+    fun completeSet() = controller.completeSet()
+    fun skipRest() = controller.skipRest()
     fun nextBlock() = controller.nextBlock()
     fun undoNextBlock() = controller.undoNextBlock()
     fun resetTimer() = controller.reset()

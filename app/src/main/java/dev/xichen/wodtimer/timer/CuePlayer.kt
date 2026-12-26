@@ -15,7 +15,7 @@ import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.sin
 
-enum class Cue { COUNTDOWN, WORK, REST, FINISH }
+enum class Cue { COUNTDOWN, WORK, REST, FINISH, REMINDER }
 
 /**
  * Central phase-sound policy. Modes expose timing state; they never choose their own sounds.
@@ -41,7 +41,12 @@ internal fun transitionCue(previous: TimerSnapshot?, current: TimerSnapshot): Cu
 
     val nextWorkInterval = current.currentRound != null &&
         current.currentRound != previous.currentRound
-    return if (nextWorkInterval) Cue.WORK else null
+    return when {
+        nextWorkInterval -> Cue.WORK
+        // Probably the set is done, but the athlete forgot to say so.
+        current.isSetOverdue() && !previous.isSetOverdue() -> Cue.REMINDER
+        else -> null
+    }
 }
 
 /** Plays distinctive workout cues synthesized as PCM, independent of notification sounds. */
@@ -139,7 +144,7 @@ class CuePlayer(context: Context) {
                 ((toneSamples - index) / (SAMPLE_RATE * .025)).coerceIn(0.0, 1.0)
             val fundamental = sin(2.0 * PI * note.frequencyHz * index / SAMPLE_RATE)
             val harmonic = sin(2.0 * PI * note.frequencyHz * 2.0 * index / SAMPLE_RATE) * .22
-            ((fundamental + harmonic) * attack * release * Short.MAX_VALUE * .72)
+            ((fundamental + harmonic) * note.volume * attack * release * Short.MAX_VALUE * .72)
                 .toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
     }
@@ -153,6 +158,7 @@ class CuePlayer(context: Context) {
         Cue.WORK -> listOf(Note(650, 100, 35), Note(880, 100, 35), Note(1_220, 300))
         Cue.REST -> listOf(Note(1_050, 150, 45), Note(620, 300))
         Cue.FINISH -> listOf(Note(660, 150, 45), Note(880, 150, 45), Note(1_100, 180, 70), Note(1_320, 520))
+        Cue.REMINDER -> listOf(Note(880, 160, volume = .4))
     }
 
     private fun Cue.vibrationPattern(): LongArray = when (this) {
@@ -160,9 +166,10 @@ class CuePlayer(context: Context) {
         Cue.WORK -> longArrayOf(0, 80, 45, 180)
         Cue.REST -> longArrayOf(0, 220)
         Cue.FINISH -> longArrayOf(0, 100, 60, 100, 60, 350)
+        Cue.REMINDER -> longArrayOf(0, 60)
     }
 
-    private data class Note(val frequencyHz: Int, val durationMillis: Int, val gapMillis: Int = 0)
+    private data class Note(val frequencyHz: Int, val durationMillis: Int, val gapMillis: Int = 0, val volume: Double = 1.0)
 
     private companion object { const val SAMPLE_RATE = 44_100 }
 }
