@@ -10,6 +10,9 @@ sealed interface TimerMode {
     data class Mix(val blocks: List<TimerMode>) : TimerMode
 }
 
+/** What to do in a block: one text, or several that take turns round by round. */
+typealias BlockNote = List<String>
+
 data class TimerConfig(
     val mode: TimerMode,
     val workoutName: String? = null,
@@ -17,6 +20,8 @@ data class TimerConfig(
     val soundEnabled: Boolean = true,
     val vibrationEnabled: Boolean = true,
     val warningEnabled: Boolean = true,
+    /** One entry per block of [mode]; missing entries mean there is no note. */
+    val notes: List<BlockNote> = emptyList(),
 )
 
 enum class TimerStatus { IDLE, PREPARING, RUNNING, PAUSED, FINISHED }
@@ -52,6 +57,35 @@ fun TimerMode.blocks(): List<TimerMode> = (this as? TimerMode.Mix)?.blocks ?: li
 
 fun TimerSnapshot.isLastBlock(): Boolean = blockIndex == config.mode.blocks().lastIndex
 fun TimerSnapshot.nextBlock(): TimerMode? = config.mode.blocks().getOrNull(blockIndex + 1)
+
+/** Exercises are separated by line breaks or by a plus between spaces, but not by the one in "5+5". */
+fun noteLines(note: String): List<String> =
+    note.split(Regex("\\s+\\+\\s+|\\n")).map(String::trim).filter(String::isNotEmpty)
+
+/** The whole note in one line, for lists. */
+fun BlockNote.summary(): String = filter(String::isNotBlank).joinToString(" / ") { noteLines(it).joinToString(" + ") }
+
+fun TimerMode.hasRoundSchedule(): Boolean = this is TimerMode.EveryXMinutes || this is TimerMode.Intervals
+
+private fun TimerConfig.noteFor(blockIndex: Int, round: Int): String? {
+    val note = notes.getOrNull(blockIndex)?.takeIf { it.isNotEmpty() } ?: return null
+    val scheduled = mode.blocks().getOrNull(blockIndex)?.hasRoundSchedule() ?: return null
+    return (if (scheduled) note[(round - 1) % note.size] else note.joinToString("\n")).ifBlank { null }
+}
+
+private fun TimerSnapshot.restsBetweenRounds(): Boolean = activeMode is TimerMode.Intervals && phase == TimerPhase.REST
+
+/** What to do right now; there is nothing to do while resting between two rounds. */
+fun TimerSnapshot.currentNote(): String? =
+    if (status == TimerStatus.FINISHED || restsBetweenRounds()) null else config.noteFor(blockIndex, currentRound ?: 1)
+
+/** What to get ready for during a rest. */
+fun TimerSnapshot.upcomingNote(): String? = when {
+    status == TimerStatus.FINISHED -> null
+    restsBetweenRounds() -> config.noteFor(blockIndex, (currentRound ?: 1) + 1)
+    activeMode is TimerMode.Rest -> config.noteFor(blockIndex + 1, 1)
+    else -> null
+}
 
 fun TimerMode.title(): String = when (this) {
     is TimerMode.ForTime -> "For Time"

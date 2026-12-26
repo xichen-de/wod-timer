@@ -1,7 +1,9 @@
 package dev.xichen.wodtimer.preset
 
 import android.util.JsonReader
+import android.util.JsonToken
 import android.util.JsonWriter
+import dev.xichen.wodtimer.timer.BlockNote
 import dev.xichen.wodtimer.timer.TimerMode
 import java.io.Reader
 import java.io.Writer
@@ -34,11 +36,43 @@ object PresetBackup {
                 json.name("warningEnabled").value(clean.warningEnabled)
                 json.name("forTimeCapEnabled").value(clean.forTimeCapEnabled)
                 if (clean.mode == PresetMode.MIX) json.name("mixBlocks").value(MixCodec.encode(clean.mixBlocks))
+                if (clean.notes.isNotEmpty()) writeNotes(clean.notes, json)
                 json.endObject()
             }
             json.endArray()
             json.endObject()
         }
+    }
+
+    private fun writeNotes(notes: List<BlockNote>, json: JsonWriter) {
+        json.name("notes").beginArray()
+        notes.forEach { note ->
+            if (note.size <= 1) json.value(note.firstOrNull().orEmpty())
+            else {
+                json.beginArray()
+                note.forEach(json::value)
+                json.endArray()
+            }
+        }
+        json.endArray()
+    }
+
+    /** One entry per block: a text, a list of texts that alternate by round, or null. */
+    private fun readNotes(json: JsonReader): List<BlockNote> = buildList {
+        json.beginArray()
+        while (json.hasNext()) {
+            require(size < MixCodec.MAX_BLOCKS) { "A preset has too many notes." }
+            when (json.peek()) {
+                JsonToken.NULL -> { json.nextNull(); add(emptyList()) }
+                JsonToken.BEGIN_ARRAY -> {
+                    json.beginArray()
+                    add(buildList { while (json.hasNext()) add(json.nextString()) })
+                    json.endArray()
+                }
+                else -> add(listOf(json.nextString()))
+            }
+        }
+        json.endArray()
     }
 
     fun read(source: Reader): List<Preset> {
@@ -85,6 +119,7 @@ object PresetBackup {
         var warningEnabled = true
         var forTimeCapEnabled = false
         var mixBlocks = emptyList<TimerMode>()
+        var notes = emptyList<BlockNote>()
 
         json.beginObject()
         while (json.hasNext()) {
@@ -103,6 +138,7 @@ object PresetBackup {
                 "warningEnabled" -> warningEnabled = json.nextBoolean()
                 "forTimeCapEnabled" -> forTimeCapEnabled = json.nextBoolean()
                 "mixBlocks" -> mixBlocks = MixCodec.decode(json.nextString())
+                "notes" -> notes = readNotes(json)
                 else -> json.skipValue()
             }
         }
@@ -110,6 +146,11 @@ object PresetBackup {
 
         require(name != null && name.length <= 200) { "A preset has an invalid name." }
         require(mode != PresetMode.MIX || mixBlocks.isNotEmpty()) { "A MIX preset has no blocks." }
+        // A missing entry would silently put every later note on the wrong block.
+        val blockCount = if (mode == PresetMode.MIX) mixBlocks.size else 1
+        require(notes.isEmpty() || notes.size == blockCount) {
+            "\"$name\" has ${notes.size} notes for $blockCount block${if (blockCount == 1) "" else "s"}."
+        }
         return Preset(
             name = name,
             mode = requireNotNull(mode) { "A preset is missing its timer mode." },
@@ -124,6 +165,7 @@ object PresetBackup {
             warningEnabled = warningEnabled,
             forTimeCapEnabled = forTimeCapEnabled,
             mixBlocks = mixBlocks,
+            notes = notes,
         ).normalized()
     }
 }

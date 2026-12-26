@@ -66,11 +66,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.xichen.wodtimer.preset.MAX_MIX_REPEATS
+import dev.xichen.wodtimer.preset.MAX_NOTE_LENGTH
+import dev.xichen.wodtimer.preset.MAX_NOTE_ROUNDS
 import dev.xichen.wodtimer.preset.MixCodec
 import dev.xichen.wodtimer.preset.PresetMode
 import dev.xichen.wodtimer.preset.mixMode
+import dev.xichen.wodtimer.timer.BlockNote
 import dev.xichen.wodtimer.timer.TimerMode
 import dev.xichen.wodtimer.timer.formatClock
+import dev.xichen.wodtimer.timer.hasRoundSchedule
 import dev.xichen.wodtimer.timer.summary
 import dev.xichen.wodtimer.timer.totalDurationMillis
 import kotlinx.coroutines.delay
@@ -161,7 +165,9 @@ fun ConfigureScreen(viewModel: AppViewModel, onStart: () -> Unit) {
                 PresetMode.MIX -> Unit
             }
             if (preset.mode == PresetMode.MIX) {
-                MixEditor(preset.mixBlocks) { blocks -> viewModel.updateDraft { it.copy(mixBlocks = blocks) } }
+                MixEditor(preset.mixBlocks.mapIndexed { index, mode -> NotedBlock(mode, preset.noteAt(index)) }) { blocks ->
+                    viewModel.updateDraft { draft -> draft.copy(mixBlocks = blocks.map { it.mode }, notes = blocks.map { it.note }) }
+                }
                 CountStepper("Repeat all", preset.rounds, 1, 1, MAX_MIX_REPEATS) { value ->
                     viewModel.updateDraft { it.copy(rounds = value) }
                 }
@@ -170,6 +176,12 @@ fun ConfigureScreen(viewModel: AppViewModel, onStart: () -> Unit) {
                         ?: "Total time is open: a For Time block without a cap runs until you tap Next block.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            if (preset.mode != PresetMode.MIX) {
+                NoteFields(
+                    note = preset.noteAt(0),
+                    alternates = preset.mode == PresetMode.EVERY_X_MINUTES || preset.mode == PresetMode.INTERVALS,
+                ) { note -> viewModel.updateDraft { it.copy(notes = listOf(note)) } }
             }
             CountStepper("Get ready, seconds", preset.preStartSeconds, 5, 0, 60) { value ->
                 viewModel.updateDraft { it.copy(preStartSeconds = value) }
@@ -202,10 +214,12 @@ fun ConfigureScreen(viewModel: AppViewModel, onStart: () -> Unit) {
     }
 }
 
+private data class NotedBlock(val mode: TimerMode, val note: BlockNote = emptyList())
+
 /** The sequence of a MIX. Only one block is open at a time, so the order stays visible. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MixEditor(blocks: List<TimerMode>, onChange: (List<TimerMode>) -> Unit) {
+private fun MixEditor(blocks: List<NotedBlock>, onChange: (List<NotedBlock>) -> Unit) {
     var openIndex by remember { mutableStateOf<Int?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEachIndexed { index, block ->
@@ -237,7 +251,7 @@ private fun MixEditor(blocks: List<TimerMode>, onChange: (List<TimerMode>) -> Un
             NEW_BLOCKS.forEach { (label, block) ->
                 AssistChip(
                     onClick = {
-                        onChange(blocks + block)
+                        onChange(blocks + NotedBlock(block))
                         openIndex = blocks.size
                     },
                     enabled = blocks.size < MixCodec.MAX_BLOCKS,
@@ -252,14 +266,14 @@ private fun MixEditor(blocks: List<TimerMode>, onChange: (List<TimerMode>) -> Un
 @Composable
 private fun MixBlockCard(
     number: Int,
-    block: TimerMode,
+    block: NotedBlock,
     open: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     canDuplicate: Boolean,
     canDelete: Boolean,
     onToggle: () -> Unit,
-    onChange: (TimerMode) -> Unit,
+    onChange: (NotedBlock) -> Unit,
     onMove: (Int) -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
@@ -273,7 +287,13 @@ private fun MixBlockCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("$number", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(block.summary(), Modifier.weight(1f).padding(horizontal = 14.dp), style = MaterialTheme.typography.titleMedium)
+                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                    Text(block.mode.summary(), style = MaterialTheme.typography.titleMedium)
+                    val note = block.note.summary()
+                    if (note.isNotEmpty() && !open) {
+                        Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
             }
             if (open) {
@@ -281,7 +301,8 @@ private fun MixBlockCard(
                     Modifier.padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    BlockSettings(block, onChange)
+                    NoteFields(block.note, block.mode.hasRoundSchedule()) { onChange(block.copy(note = it)) }
+                    BlockSettings(block.mode) { onChange(block.copy(mode = it)) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         IconButton({ onMove(-1) }, enabled = canMoveUp) { Icon(Icons.Default.KeyboardArrowUp, "Move block up") }
                         IconButton({ onMove(1) }, enabled = canMoveDown) { Icon(Icons.Default.KeyboardArrowDown, "Move block down") }
@@ -289,6 +310,37 @@ private fun MixBlockCard(
                         IconButton(onDelete, enabled = canDelete) { Icon(Icons.Default.Delete, "Delete block") }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** What to do in a block. Where rounds are scheduled, several texts can take turns, as in an alternating EMOM. */
+@Composable
+private fun NoteFields(note: BlockNote, alternates: Boolean, onChange: (BlockNote) -> Unit) {
+    val texts = if (alternates) note.ifEmpty { listOf("") } else listOf(note.joinToString("\n"))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        texts.forEachIndexed { index, text ->
+            // The field keeps its own copy, because an input method composing Chinese text must not be interrupted.
+            var value by remember { mutableStateOf(text) }
+            OutlinedTextField(
+                value = value,
+                onValueChange = {
+                    value = it.take(MAX_NOTE_LENGTH)
+                    onChange(texts.toMutableList().apply { set(index, value) })
+                },
+                label = {
+                    Text(if (texts.size == 1) "What to do" else "Rounds ${index + 1}, ${index + 1 + texts.size}, …")
+                },
+                maxLines = 4,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (alternates) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (texts.size < MAX_NOTE_ROUNDS) TextButton(onClick = { onChange(texts + "") }) { Text("Alternate rounds") }
+                if (texts.size > 1) TextButton(onClick = { onChange(texts.dropLast(1)) }) { Text("Remove last") }
             }
         }
     }
