@@ -23,10 +23,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -84,15 +88,18 @@ import dev.xichen.wodtimer.timer.TimerSnapshot
 import dev.xichen.wodtimer.timer.TimerStatus
 import dev.xichen.wodtimer.timer.blocks
 import dev.xichen.wodtimer.timer.countsRoundsManually
+import dev.xichen.wodtimer.timer.currentNote
 import dev.xichen.wodtimer.timer.formatClock
 import dev.xichen.wodtimer.timer.formatElapsed
 import dev.xichen.wodtimer.timer.isLastBlock
 import dev.xichen.wodtimer.timer.nextBlock
+import dev.xichen.wodtimer.timer.noteLines
 import dev.xichen.wodtimer.timer.resultRows
 import dev.xichen.wodtimer.timer.roundCount
 import dev.xichen.wodtimer.timer.roundDurationsMillis
 import dev.xichen.wodtimer.timer.summary
 import dev.xichen.wodtimer.timer.title
+import dev.xichen.wodtimer.timer.upcomingNote
 import kotlinx.coroutines.delay
 
 @Composable
@@ -325,6 +332,13 @@ private fun TimerHeader(timer: TimerSnapshot, canLeave: Boolean, onBack: () -> U
 private fun ClockArea(timer: TimerSnapshot, onCountRound: (() -> Unit)?, modifier: Modifier, compact: Boolean = false) {
     val rows = if (timer.status == TimerStatus.FINISHED) timer.resultRows() else emptyList()
     val showSplits = rows.isNotEmpty()
+    // Before the start there is time to read the whole plan; afterwards only the current block matters.
+    val showPlan = !compact && timer.status == TimerStatus.IDLE &&
+        timer.config.mode is TimerMode.Mix && timer.config.notes.isNotEmpty()
+    val note = timer.currentNote().takeUnless { showPlan }
+    val upcoming = timer.upcomingNote().takeUnless { showPlan }
+    val nextBlock = timer.nextBlock().takeUnless { showPlan || timer.status == TimerStatus.FINISHED }
+    val restsBetweenRounds = upcoming != null && timer.activeMode is TimerMode.Intervals
     val tapModifier = if (onCountRound == null) Modifier else {
         Modifier.clip(MaterialTheme.shapes.extraLarge).clickable(onClickLabel = "Count a round", onClick = onCountRound)
     }
@@ -333,27 +347,49 @@ private fun ClockArea(timer: TimerSnapshot, onCountRound: (() -> Unit)?, modifie
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            timer.phaseLabel(),
-            fontSize = if (compact) 24.sp else 34.sp,
-            lineHeight = if (compact) 28.sp else 42.sp,
-            fontWeight = FontWeight.ExtraBold,
-            textAlign = TextAlign.Center,
-        )
-        BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        when {
+            // The color already tells the phase, so the note can take the place of its name.
+            note != null -> NoteText(note, compact)
+            // Kept in the same place as the note of the work phase, so the clock does not jump.
+            restsBetweenRounds -> NoteText("Next: $upcoming", compact)
+            else -> Text(
+                timer.phaseLabel(),
+                fontSize = if (compact) 24.sp else 34.sp,
+                lineHeight = if (compact) 28.sp else 42.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+            )
+        }
+        // The plan gets all the height that a fixed, smaller clock leaves.
+        val clockHeight = if (showPlan) Modifier.height(130.dp) else Modifier.weight(1f, fill = false)
+        BoxWithConstraints(clockHeight.fillMaxWidth(), contentAlignment = Alignment.Center) {
             FittedClock(timer.displayTime(), maxWidth, if (showSplits) minOf(maxHeight, 170.dp) else maxHeight)
         }
         TimerSecondaryTime(timer)
         if (!compact) RoundInfo(timer, Modifier.padding(top = 20.dp))
-        val nextBlock = timer.nextBlock()
-        if (nextBlock != null && timer.status != TimerStatus.FINISHED) {
+        if (nextBlock != null) {
+            val blockNote = upcoming.takeUnless { restsBetweenRounds }
+            val summary = "Next: ${nextBlock.summary()}"
             Text(
-                "Next: ${nextBlock.summary()}",
+                if (compact && blockNote != null) "$summary · ${noteLines(blockNote).joinToString(" + ")}" else summary,
                 style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
+                maxLines = if (compact) 1 else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = if (compact) 0.dp else 16.dp),
             )
+            if (!compact && blockNote != null) {
+                Text(
+                    noteLines(blockNote).joinToString("\n"),
+                    style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
+        if (showPlan) PlanList(timer, Modifier.weight(1f).padding(top = 16.dp))
         if (showSplits) {
             if (compact) {
                 LazyRow(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -367,6 +403,48 @@ private fun ClockArea(timer: TimerSnapshot, onCountRound: (() -> Unit)?, modifie
                             Text(time, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** What to do now, as large as its length allows. */
+@Composable
+private fun NoteText(note: String, compact: Boolean) {
+    val color = LocalContentColor.current
+    BasicText(
+        noteLines(note).joinToString(if (compact) " + " else "\n"),
+        modifier = Modifier.fillMaxWidth().heightIn(max = if (compact) 34.dp else 168.dp),
+        style = MaterialTheme.typography.headlineLarge.copy(
+            fontWeight = FontWeight.ExtraBold,
+            textAlign = TextAlign.Center,
+            lineHeight = 1.25.em,
+            // Relative, so a long note at a small size is not squeezed together.
+            letterSpacing = (-.02).em,
+        ),
+        color = { color },
+        maxLines = if (compact) 1 else 4,
+        overflow = TextOverflow.Ellipsis,
+        autoSize = TextAutoSize.StepBased(
+            minFontSize = if (compact) 14.sp else 18.sp,
+            maxFontSize = if (compact) 24.sp else 34.sp,
+            stepSize = 1.sp,
+        ),
+    )
+}
+
+/** Every block with its note, shown before the start. */
+@Composable
+private fun PlanList(timer: TimerSnapshot, modifier: Modifier) {
+    LazyColumn(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        itemsIndexed(timer.config.mode.blocks()) { index, block ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Text("${index + 1}", Modifier.width(32.dp), style = MaterialTheme.typography.titleMedium, color = mutedContentColor())
+                Column(Modifier.weight(1f)) {
+                    Text(block.summary(), style = MaterialTheme.typography.titleMedium)
+                    val note = timer.config.notes.getOrNull(index).orEmpty().summary()
+                    if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodyLarge, color = mutedContentColor())
                 }
             }
         }

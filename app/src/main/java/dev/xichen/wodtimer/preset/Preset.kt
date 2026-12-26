@@ -1,5 +1,6 @@
 package dev.xichen.wodtimer.preset
 
+import dev.xichen.wodtimer.timer.BlockNote
 import dev.xichen.wodtimer.timer.TimerConfig
 import dev.xichen.wodtimer.timer.TimerMode
 import dev.xichen.wodtimer.timer.formatClock
@@ -24,6 +25,8 @@ data class Preset(
     val position: Int = 0,
     /** The sequence of a [PresetMode.MIX], which is repeated [rounds] times. */
     val mixBlocks: List<TimerMode> = emptyList(),
+    /** What to do in each of [mixBlocks], or a single entry for the other modes; empty without any notes. */
+    val notes: List<BlockNote> = emptyList(),
 ) {
     fun normalized() = copy(
         name = name.trim().ifBlank { mode.name.lowercase().replace('_', ' ').replaceFirstChar(Char::uppercase) }.take(200),
@@ -33,7 +36,11 @@ data class Preset(
         restMillis = restMillis.coerceIn(0L, 60 * 60_000L),
         rounds = rounds.coerceIn(1, if (mode == PresetMode.MIX) MAX_MIX_REPEATS else 999),
         preStartSeconds = preStartSeconds.coerceIn(0, 60),
+        notes = List(if (mode == PresetMode.MIX) mixBlocks.size else 1) { cleanNote(noteAt(it)) }
+            .takeIf { notes -> notes.any { it.isNotEmpty() } }.orEmpty(),
     )
+
+    fun noteAt(index: Int): BlockNote = notes.getOrNull(index).orEmpty()
 
     fun toTimerConfig(): TimerConfig {
         val preset = normalized()
@@ -50,11 +57,18 @@ data class Preset(
             soundEnabled = preset.soundEnabled,
             vibrationEnabled = preset.vibrationEnabled,
             warningEnabled = preset.warningEnabled,
+            notes = if (preset.mode == PresetMode.MIX) List(preset.rounds) { preset.notes }.flatten() else preset.notes,
         )
     }
 }
 
 const val MAX_MIX_REPEATS = 20
+const val MAX_NOTE_LENGTH = 200
+const val MAX_NOTE_ROUNDS = 10
+
+private fun cleanNote(note: BlockNote): BlockNote = note.take(MAX_NOTE_ROUNDS)
+    .map { text -> text.filter { it == '\n' || !it.isISOControl() }.trim().take(MAX_NOTE_LENGTH) }
+    .takeIf { texts -> texts.any { it.isNotEmpty() } }.orEmpty()
 
 fun Preset.mixMode(): TimerMode.Mix {
     val blocks = List(rounds) { mixBlocks }.flatten()
